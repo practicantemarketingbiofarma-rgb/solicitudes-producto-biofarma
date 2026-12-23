@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="es"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; form-action 'none'; base-uri 'none'">
+<title>Generador local de usuarios</title>
+<style>body{font:16px system-ui,sans-serif;background:#f1f6f8;color:#163d52;max-width:680px;margin:35px auto;padding:20px}main{background:#fff;border-radius:15px;padding:24px}label{display:block;margin:14px 0 5px}input,select,textarea{width:100%;box-sizing:border-box;padding:10px;border:1px solid #c4d8df;border-radius:7px;font:inherit}button{margin:12px 6px 0 0;cursor:pointer;padding:12px;background:#147d82;color:white;border:0;border-radius:8px;font-weight:bold}textarea{font:13px monospace;min-height:170px}small{color:#506977}#status{min-height:24px;font-weight:bold}</style>
+<main><h1>Generar usuario</h1><p>Herramienta sin conexión: no envía datos a Internet. Abre este archivo descargado en tu equipo. No uses tus contraseñas de correo, SAP o Meta.</p>
+<label for="email">Correo corporativo</label><input id="email" autocomplete="off" type="email" maxlength="254">
+<label for="name">Nombre completo</label><input id="name" maxlength="100" autocomplete="off">
+<label for="role">Rol</label><select id="role"><option>Marketing</option><option>Almacén</option><option>Administrador</option></select>
+<label for="password">Contraseña nueva y exclusiva</label><input id="password" type="password" maxlength="256" autocomplete="new-password">
+<button id="random" type="button">Generar contraseña aleatoria</button><button id="show" type="button">Mostrar / ocultar</button>
+<p><small>Usa una contraseña aleatoria de al menos 18 caracteres. Guárdala en el gestor de contraseñas aprobado por la empresa y entrégala únicamente a su titular.</small></p>
+<button id="make" type="button">Generar bloque para Secrets</button>
+<p id="status" aria-live="polite"></p>
+<label for="out">Bloque privado (copiar a Secrets de Streamlit, nunca a GitHub)</label><textarea id="out" readonly></textarea>
+<button id="copy" type="button">Copiar bloque</button>
+</main>
+<script>
+const el=id=>document.getElementById(id);
+const hex=bytes=>Array.from(bytes,b=>b.toString(16).padStart(2,'0')).join('');
+function randomPassword(){const bytes=crypto.getRandomValues(new Uint8Array(20));return hex(bytes);}
+el('random').onclick=()=>{try{el('password').value=randomPassword();el('password').type='text';el('out').value='';el('status').textContent='Contraseña generada. Guárdala de forma segura.';}catch(e){el('status').textContent='Tu navegador no permite generar contraseñas en este contexto.';}};
+el('show').onclick=()=>el('password').type=el('password').type==='password'?'text':'password';
+el('make').onclick=async()=>{
+ el('out').value='';
+ const mail=el('email').value.trim().toLowerCase(),name=el('name').value.trim(),role=el('role').value,p=el('password').value;
+ if(!el('email').checkValidity()||!mail.includes('@')||!name||p.length<18||p.length>256||/[\u0000-\u001f]/.test(name)){el('status').textContent='Completa correo, nombre y una contraseña de 18 a 256 caracteres.';return;}
+ el('make').disabled=true;el('status').textContent='Generando…';
+ try{
+  const salt=crypto.getRandomValues(new Uint8Array(16));
+  const key=await crypto.subtle.importKey('raw',new TextEncoder().encode(p),'PBKDF2',false,['deriveBits']);
+  const digest=new Uint8Array(await crypto.subtle.deriveBits({name:'PBKDF2',hash:'SHA-256',salt,iterations:600000},key,256));
+  const q=JSON.stringify;
+  el('out').value=['[[users]]','email = '+q(mail),'name = '+q(name),'role = '+q(role),'password_hash = '+q('pbkdf2_sha256$600000$'+hex(salt)+'$'+hex(digest))].join('\n');
+  el('status').textContent='Bloque generado. No contiene la contraseña en texto.';
+ }catch(e){el('status').textContent='No se pudo generar. Abre el archivo en Chrome o Edge actualizado; también puedes utilizar configurar.py.';}
+ finally{el('make').disabled=false;}
+};
+el('copy').onclick=async()=>{if(!el('out').value)return;try{await navigator.clipboard.writeText(el('out').value);el('status').textContent='Bloque copiado.';}catch(e){el('out').focus();el('out').select();el('status').textContent='Seleccionado: presiona Ctrl+C para copiar.';}};
+</script>
+</html>
