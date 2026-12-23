@@ -2,32 +2,49 @@ import streamlit as st
 import pandas as pd
 from datetime import timedelta, datetime
 from pathlib import Path
-from urllib.parse import urlsplit, urlunsplit, parse_qsl, urlencode
+from urllib.parse import urlsplit, urlunsplit, parse_qsl, urlencode, quote
+import re
 from db import (Database, BusinessError, MOTIVOS, PRIORIDADES, ESTADOS, TZ, today, ident, warehouse_label)
 from auth import require_login, get_users
 from catalogo import parse_catalog, conflicting_names
 from reportes import local_time, excel_report
 
 st.set_page_config(page_title="Solicitudes de producto | Biofarma",page_icon="📦",layout="wide")
-try:
-    config=st.secrets
-    users=get_users(config)
-    url=str(config.get("database_url",""))
-    allow_local=config.get("allow_local_db",False) is True
-    if not url: raise ValueError("Base de datos sin configurar.")
-except Exception:
-    st.title("Solicitudes de producto")
-    st.info("Acceso interno pendiente de configurar. Consulta el README y agrega usuarios y base de datos en Secrets.")
-    st.stop()
 class SetupError(ValueError):
     def __init__(self, code):
         super().__init__(code)
         self.code=code
 
+def connection_from_secrets(config):
+    """Fields take precedence over the legacy URL and are encoded only locally."""
+    fields=("database_host","database_user","database_password")
+    if any(k in config for k in fields):
+        host=str(config.get("database_host","")).strip()
+        user=str(config.get("database_user","")).strip()
+        password=config.get("database_password","")
+        dbname=str(config.get("database_name","postgres")).strip()
+        cert=str(config.get("database_sslrootcert","")).strip()
+        port=config.get("database_port",5432)
+        if not re.fullmatch(r"[A-Za-z0-9.-]+",host) or not user or not isinstance(password,str) or not password or not dbname or not cert:
+            raise SetupError("DB-CAMPOS")
+        if type(port) is not int or not 1<=port<=65535:raise SetupError("DB-CAMPOS")
+        query=urlencode({"sslmode":"verify-full","sslrootcert":cert})
+        return f"postgresql://{quote(user,safe='')}:{quote(password,safe='')}@{host}:{port}/{quote(dbname,safe='')}?{query}"
+    url=str(config.get("database_url","")).strip()
+    if not url:raise SetupError("DB-CAMPOS")
+    return url
+
+class StageError(RuntimeError):
+    def __init__(self,stage,original):
+        super().__init__(stage)
+        self.stage=stage
+        self.original=original
+
 def normalize_connection(connection_url):
     """Resolve relative CA path from app.py; never print credentials."""
     if not connection_url.startswith(("postgresql://","postgres://")):
-        return connection_url
+        if connection_url.startswith("sqlite:///"):return connection_url
+        raise SetupError("DB-URI")
     try:
         parts=urlsplit(connection_url)
         if not parts.hostname or not parts.username or not parts.password or parts.fragment:
@@ -62,34 +79,74 @@ def database_error_code(exc):
     msg=str(exc).casefold()
     if ("tenant or user not found" in msg or "tenant/user" in msg or "role" in msg and "does not exist" in msg):
         return "DB-USUARIO"
-    if state.startswith("28") or any(x in msg for x in ("password authentication failed","authentication failed","invalid password","wrong password","sasl authentication","password is required","no password supplied")):
+    if state.startswith("28") or any(x in msg for x in ("password authentication failed","authentication failed","invalid password","wrong password","sasl authentication","password is required","no password supplied","scram","escram","sasl","password authentication","authentication error","password verification","invalid credentials","invalid authentication")):
         return "DB-AUTENTICACION"
     if any(x in msg for x in ("root certificate file","could not read certificate","could not load certificate","certificate file")):
         return "DB-CERT-ARCHIVO"
-    if any(x in msg for x in ("certificate verify failed","certificate verification failed","certificate validation","certificate chain","server certificate","ssl error","tls error","ssl connection")):
+    if any(x in msg for x in ("certificate verify failed","certificate verification failed","certificate validation","certificate chain","server certificate","ssl error","tls error","ssl connection","certificate verify","certificate","ssl syscall","ssl is required","tls handshake")):
         return "DB-SSL"
     if state in ("42501","3F000") or any(x in msg for x in ("permission denied","no schema has been selected","schema does not exist","not authorized")):
         return "DB-PERMISOS"
-    if any(x in msg for x in ("invalid uri","invalid percent","invalid connection option","invalid dsn","invalid integer value",'missing "="',"invalid port")):
+    if any(x in msg for x in ("invalid uri","invalid percent","invalid connection option","invalid dsn","invalid integer value",'missing "="',"invalid port","connection string","invalid connection string","invalid sslmode")):
         return "DB-URI"
-    if state.startswith("08") or any(x in msg for x in ("timeout","timed out","connection refused","network is unreachable","could not translate host","name or service not known","could not connect to server","connection failed","failed to connect")):
+    if state.startswith("08") or any(x in msg for x in ("timeout","timed out","connection refused","network is unreachable","could not translate host","name or service not known","could not connect to server","connection failed","failed to connect","failed:","server closed the connection","could not receive data","could not send data","connection reset","shutdown","connection terminated","pooler is unavailable","econnrefused","etimedout","enotfound")):
         return "DB-RED"
     if state.startswith("42"):
         return "DB-ESQUEMA"
     return "DB-OTRO"
 
+def safe_reference(stage,exc):
+    code=database_error_code(exc)
+    kind=type(exc).__name__
+    if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,79}",kind):kind="Error"
+    state=str(getattr(exc,"sqlstate","") or "")
+    state=state if re.fullmatch(r"[A-Z0-9]{5}",state) else "N/A"
+    return f"{code} | Fase: {stage} | Tipo: {kind} | SQLSTATE: {state}"
+
+try:
+    config=st.secrets
+    users=get_users(config)
+except Exception:
+    st.title("Solicitudes de producto")
+    st.info("Acceso interno pendiente de configurar. Revisa los bloques de usuarios en Secrets.")
+    st.stop()
+try:
+    url=connection_from_secrets(config)
+    allow_local=config.get("allow_local_db",False) is True
+    expected_schema=str(config.get("database_schema","")).strip()
+except Exception as exc:
+    st.error("Falta configurar la conexión PostgreSQL.")
+    st.caption("Referencia de diagnóstico: "+safe_reference("CONFIGURACIÓN",exc))
+    st.stop()
+
 @st.cache_resource(show_spinner=False)
-def open_database(connection_url,local_allowed):
-    database=Database(normalize_connection(connection_url),local_allowed)
-    database.init()
+def open_database(connection_url,local_allowed,expected_schema):
+    try:
+        database=Database(normalize_connection(connection_url),local_allowed)
+    except Exception as exc:
+        raise StageError("CONFIGURACIÓN",exc) from None
+    if database.pg:
+        try:
+            with database.tx() as connection:
+                current=database.run(connection,"SELECT current_schema() AS schema_name").fetchone()
+                if expected_schema and current["schema_name"]!=expected_schema:
+                    raise SetupError("DB-ESQUEMA-PRIVADO")
+        except Exception as exc:
+            raise StageError("CONEXIÓN",exc) from None
+    try:
+        database.init()
+    except Exception as exc:
+        raise StageError("CREACIÓN DE TABLAS",exc) from None
     return database
 try:
-    db=open_database(url,allow_local)
+    db=open_database(url,allow_local,expected_schema)
 except Exception as exc:
-    code=database_error_code(exc)
-    print("[BIOFARMA-DB] "+code,flush=True)
-    st.error("No se pudo abrir la base de datos. Pide al administrador revisar la conexión y configuración.")
-    st.caption("Referencia de diagnóstico: "+code)
+    stage=exc.stage if isinstance(exc,StageError) else "INICIO"
+    original=exc.original if isinstance(exc,StageError) else exc
+    reference=safe_reference(stage,original)
+    print("[BIOFARMA-DB] "+reference,flush=True)
+    st.error("No se pudo abrir la base de datos. Revisa la conexión y configuración.")
+    st.caption("Referencia de diagnóstico: "+reference)
     st.stop()
 user=require_login(st,users,db)
 try:
