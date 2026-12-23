@@ -1,6 +1,8 @@
 import streamlit as st
 import pandas as pd
 from datetime import timedelta, datetime
+from pathlib import Path
+from urllib.parse import urlsplit, urlunsplit, parse_qsl, urlencode
 from db import (Database, BusinessError, MOTIVOS, PRIORIDADES, ESTADOS, TZ, today, ident, warehouse_label)
 from auth import require_login, get_users
 from catalogo import parse_catalog, conflicting_names
@@ -17,15 +19,77 @@ except Exception:
     st.title("Solicitudes de producto")
     st.info("Acceso interno pendiente de configurar. Consulta el README y agrega usuarios y base de datos en Secrets.")
     st.stop()
+class SetupError(ValueError):
+    def __init__(self, code):
+        super().__init__(code)
+        self.code=code
+
+def normalize_connection(connection_url):
+    """Resolve relative CA path from app.py; never print credentials."""
+    if not connection_url.startswith(("postgresql://","postgres://")):
+        return connection_url
+    try:
+        parts=urlsplit(connection_url)
+        if not parts.hostname or not parts.username or not parts.password or parts.fragment:
+            raise SetupError("DB-URI")
+        query=parse_qsl(parts.query,keep_blank_values=True)
+    except (ValueError,TypeError) as exc:
+        raise SetupError("DB-URI") from None
+    normalized=[]
+    for key,value in query:
+        if key=="sslrootcert" and value!="system":
+            ca=Path(value)
+            if not ca.is_absolute():
+                ca=Path(__file__).resolve().parent/ca
+            if not ca.is_file():
+                raise SetupError("DB-CERT-ARCHIVO")
+            try:
+                if b"-----BEGIN CERTIFICATE-----" not in ca.read_bytes():
+                    raise SetupError("DB-CERT-FORMATO")
+            except OSError:
+                raise SetupError("DB-CERT-ARCHIVO") from None
+            value=str(ca)
+        normalized.append((key,value))
+    return urlunsplit((parts.scheme,parts.netloc,parts.path,urlencode(normalized),parts.fragment))
+
+def database_error_code(exc):
+    # Only fixed diagnostic codes, never actual exception details or connection URLs.
+    if isinstance(exc,SetupError):
+        return exc.code
+    if isinstance(exc,ImportError):
+        return "DB-DEPENDENCIA"
+    state=str(getattr(exc,"sqlstate","") or "")
+    msg=str(exc).casefold()
+    if ("tenant or user not found" in msg or "tenant/user" in msg or "role" in msg and "does not exist" in msg):
+        return "DB-USUARIO"
+    if state.startswith("28") or any(x in msg for x in ("password authentication failed","authentication failed","invalid password","wrong password","sasl authentication","password is required","no password supplied")):
+        return "DB-AUTENTICACION"
+    if any(x in msg for x in ("root certificate file","could not read certificate","could not load certificate","certificate file")):
+        return "DB-CERT-ARCHIVO"
+    if any(x in msg for x in ("certificate verify failed","certificate verification failed","certificate validation","certificate chain","server certificate","ssl error","tls error","ssl connection")):
+        return "DB-SSL"
+    if state in ("42501","3F000") or any(x in msg for x in ("permission denied","no schema has been selected","schema does not exist","not authorized")):
+        return "DB-PERMISOS"
+    if any(x in msg for x in ("invalid uri","invalid percent","invalid connection option","invalid dsn","invalid integer value",'missing "="',"invalid port")):
+        return "DB-URI"
+    if state.startswith("08") or any(x in msg for x in ("timeout","timed out","connection refused","network is unreachable","could not translate host","name or service not known","could not connect to server","connection failed","failed to connect")):
+        return "DB-RED"
+    if state.startswith("42"):
+        return "DB-ESQUEMA"
+    return "DB-OTRO"
+
 @st.cache_resource(show_spinner=False)
 def open_database(connection_url,local_allowed):
-    database=Database(connection_url,local_allowed)
+    database=Database(normalize_connection(connection_url),local_allowed)
     database.init()
     return database
 try:
     db=open_database(url,allow_local)
-except Exception:
-    st.error("No se pudo abrir la base de datos. Pide al administrador revisar la conexión y configuración. No se guardó ningún cambio.")
+except Exception as exc:
+    code=database_error_code(exc)
+    print("[BIOFARMA-DB] "+code,flush=True)
+    st.error("No se pudo abrir la base de datos. Pide al administrador revisar la conexión y configuración.")
+    st.caption("Referencia de diagnóstico: "+code)
     st.stop()
 user=require_login(st,users,db)
 try:
