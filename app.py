@@ -16,6 +16,8 @@ from inventory_operations import InventoryOperations
 from inventarios_ui import inventory_view, movement_view
 from user_directory import UserDirectory
 from usuarios_ui import users_view, password_view
+from gestion_proveedores import Procurement
+from gestion_interna import render_management
 
 st.set_page_config(page_title="Gestión y Trazabilidad de Inventarios de Marketing", page_icon="📦", layout="wide")
 class SetupError(ValueError):
@@ -190,6 +192,19 @@ st.markdown("""<style>
 [data-testid="stVerticalBlockBorderWrapper"] {border-radius:14px;background:white}
 h1,h2,h3 {color:#163D52;}
 </style>""",unsafe_allow_html=True)
+if user["role"] in ("Marketing","Administrador"):
+    system=st.sidebar.radio("Sistema",["Inventarios","Gestión interna de Marketing"],key="main_system_v9")
+    if system=="Gestión interna de Marketing":
+        try:
+            procurement=Procurement(stock)
+            procurement.init()
+            render_management(procurement,user,users,config)
+        except BusinessError as e:
+            st.error(str(e))
+        except Exception as e:
+            st.error("No se pudo abrir Gestión interna. Contacta al administrador.")
+            st.caption("Referencia de diagnóstico: "+safe_reference("GESTIÓN INTERNA",e))
+        st.stop()
 st.sidebar.title("Gestión y Trazabilidad de Inventarios de Marketing")
 st.sidebar.caption("GESTIÓN Y TRAZABILIDAD")
 st.sidebar.write("**"+user["name"]+"**")

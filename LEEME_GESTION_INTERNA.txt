@@ -1,0 +1,113 @@
+GESTIÓN INTERNA DE MARKETING
+Módulo: Gestión de Proveedores y Control de Facturación
+Actualización sobre Gestión y Trazabilidad de Inventarios de Marketing v8.
+
+INSTALACIÓN
+1. Descomprime el ZIP.
+2. Abre el repositorio privado solicitudes-producto-biofarma, rama main.
+3. En Add file > Upload files, sube JUNTOS los tres archivos:
+   app.py (sustituye al existente), gestion_proveedores.py y gestion_interna.py
+   (nuevos). Conserva los nombres exactos; no subas el ZIP ni app (1).py.
+4. Commit changes y espera la actualización de tu aplicación privada.
+5. Inicia sesión con el usuario administrador existente. En la parte superior
+   del menú lateral selecciona Sistema > Gestión interna de Marketing.
+   Para volver a las solicitudes e inventarios, selecciona Inventarios.
+
+No se requiere otro despliegue, otra base de datos, nuevo repositorio ni
+cambiar Secrets. Streamlit Community Cloud permite una sola app privada
+a la vez; por esto se usa el mismo acceso privado con menús independientes.
+No cambies la visibilidad de la aplicación ni del repositorio a pública.
+Consulta oficial:
+https://docs.streamlit.io/deploy/streamlit-community-cloud/share-your-app
+
+Esta actualización supone que ya instalaste la actualización anterior de
+inventarios, transferencias y usuarios (v8). Conserva sus archivos y base.
+El módulo crea tablas gi_* adicionales en el mismo esquema privado en su
+primera apertura; el usuario de PostgreSQL debe conservar permisos de CREATE.
+No elimina ni cambia tablas anteriores, no vuelve a cargar catálogos,
+no altera las existencias y no escribe en SAP ni en sistemas externos.
+
+ACCESOS
+Por defecto, el perfil Administrador puede abrir el módulo. Los usuarios
+existentes de Marketing requieren habilitación explícita:
+Gestión interna > Accesos > selecciona el usuario de Marketing > Permitir
+consultar y operar este módulo > Guardar permiso.
+Almacén conserva su flujo anterior y no accede a facturas. Reutiliza las
+mismas cuentas existentes. Los usuarios autorizados de Marketing pueden
+consultar y operar el conjunto de compras y documentos de este módulo.
+Si alguien cambia de rol, pierde el acceso o la cuenta está desactivada,
+se respetan las reglas del directorio compartido. No se duplican usuarios.
+
+FLUJO OPERATIVO
+1. Proveedores > Agregar proveedor. Captura razón social, RFC (opcional),
+   código SAP del proveedor si ya existe y correo de contacto (opcional).
+2. Compras y recepciones > Nuevo expediente. Selecciona proveedor, productos
+   y promocionales del catálogo de Marketing, piezas, concepto, responsable,
+   referencia de OC externa opcional y fecha prevista. Se genera folio CMP.
+   Es un expediente de seguimiento interno, no una orden creada en SAP.
+   Puedes registrar compras históricas o todavía pendientes de recepción.
+3. La recepción física se captura UNA SOLA VEZ en Inventarios >
+   Almacén de Marketing > Registrar entrada, como ya se realiza actualmente.
+4. En Gestión interna > Compras y recepciones > Expedientes, abre el folio
+   y vincula las entradas de inventario correspondientes. Se reutiliza el
+   movimiento original con su SAP/código promocional, lote, fecha, almacén,
+   referencia y piezas. Confirma la correspondencia de proveedor/compra;
+   el inventario no se altera al vincular y no se duplica el movimiento.
+5. Facturas de proveedores > Registrar factura. Selecciona expediente,
+   adjunta PDF y/o XML y registra fecha de emisión, fecha en que llegó,
+   serie/folio o UUID, moneda e importe total. Si cargas XML CFDI en UTF-8,
+   se leen campos básicos (RFC, UUID, fecha, moneda, total); comprueba que
+   corresponden al proveedor y factura. No verifica SAT, sellos, autenticidad
+   fiscal ni presencia de malware. Abre solo documentos de origen autorizado.
+   Puedes asociar una o varias recepciones del mismo expediente, o vincularlas
+   después; cada recepción puede estar asociada a una sola factura activa.
+6. Facturas de proveedores > Consultar y descargar: abre el folio FAC
+   para descargar los archivos originales del proveedor y ver sus recepciones.
+   Puedes agregar un PDF/XML faltante; no se sobrescribe el archivo original.
+7. Si el documento ya fue registrado en SAP conforme al procedimiento interno,
+   Facturas de proveedores > Vincular SAP: captura empresa/sociedad, tipo,
+   número y fecha del documento SAP y confirma la consulta manual.
+   Se registra responsable y fecha de vinculación. La alerta desaparece.
+   Esta versión NO consulta SAP HANA ni crea documentos ni adjuntos en SAP.
+   Si necesitas conexión directa, habrá que identificar SAP Business One HANA
+   o S/4HANA, validar API autorizada y permisos con TI/Finanzas.
+8. Alertas pendientes: revisa facturas pendientes de SAP, recepciones sin
+   factura asociada y entregas atrasadas. Por defecto:
+   amarillo hasta 3 días; naranja más de 3; rojo más de 7.
+   Se calculan al abrir/navegar por el módulo según fecha de recepción
+   de factura; si se enlaza SAP se resuelve la alerta.
+   Permite filtrar mis pendientes y preparar un recordatorio por responsable
+   para copiar al correo. NO envía correos automáticamente. La automatización
+   de correo requiere una configuración autorizada de envío y programación.
+9. Historial y reportes: descarga Excel con proveedores, compras, recepciones,
+   facturas, alertas y bitácora. El Excel no contiene PDF/XML.
+
+DATOS Y CAPACIDAD
+- Archivos binarios en tablas privadas de la base Supabase existente.
+  No se suben a GitHub, no se crean enlaces públicos y no se renderizan PDF.
+  El módulo permite PDF hasta 8 MiB y XML hasta 2 MiB. Consulta el indicador
+  de almacenamiento en Historial y reportes y revisa capacidad y respaldos de
+  tu base de datos; no es un archivo documental de capacidad ilimitada.
+- Monedas MXN, USD, EUR y CAD. Importes de dos decimales, por moneda sin convertir.
+- No hay verificación fiscal ni contabilización automática. Una recepción
+  pertenece a un único expediente y una factura activa; una factura puede
+  amparar varias recepciones de su expediente. No contempla aún prorrateo
+  de una misma recepción entre varias facturas ni facturas multi-expediente.
+- Los administradores pueden corregir la vinculación SAP o anular un registro
+  interno con motivo; conserva los documentos y la bitácora.
+- Para facturas reales, valida previamente que el alojamiento, los accesos
+  y respaldos de proveedores están autorizados por tu empresa.
+
+CONFIGURACIÓN OPCIONAL (NO NECESARIA)
+En Secrets raíz, solo si deseas cambiar plazos o precargar sociedad SAP:
+gestion_alert_warning_days = 3
+gestion_alert_critical_days = 7
+gestion_sap_company = "Nombre de la sociedad SAP"
+No incluyas estos valores dentro de un bloque [[users]].
+No sobrescribas tus Secrets existentes.
+
+VERIFICACIÓN
+48 pruebas locales satisfactorias de regresión, permisos, duplicados,
+facturas, recepciones y registro manual SAP. Además, se verificaron alertas
+y exportación Excel con datos ficticios. No se probó el despliegue real
+en tu Streamlit/Supabase ni se accedió a SAP.
