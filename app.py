@@ -9,7 +9,7 @@ from auth import require_login, get_users
 from catalogo import parse_catalog, conflicting_names
 from reportes import local_time, excel_report
 
-st.sidebar.title("Gestión y Trazabilidad de Inventarios de Marketing",page_icon="📦",layout="wide")
+st.set_page_config(page_title="Gestión y Trazabilidad de Inventarios de Marketing", page_icon="📦", layout="wide")
 class SetupError(ValueError):
     def __init__(self, code):
         super().__init__(code)
@@ -161,7 +161,7 @@ st.markdown("""<style>
 [data-testid="stVerticalBlockBorderWrapper"] {border-radius:14px;background:white}
 h1,h2,h3 {color:#163D52;}
 </style>""",unsafe_allow_html=True)
-st.sidebar.title("Inventarios de Marketing")
+st.sidebar.title("Gestión y Trazabilidad de Inventarios de Marketing")
 st.sidebar.caption("GESTIÓN Y TRAZABILIDAD")
 st.sidebar.write("**"+user["name"]+"**")
 st.sidebar.caption(user["role"])
