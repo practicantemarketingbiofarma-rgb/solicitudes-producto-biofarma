@@ -415,3 +415,71 @@ def expiry_view(stock,user,catalog,area_filter=None):
     else:display(rows)
     download(rows,"productos_caducidad","exp_download_"+suffix)
     st.caption("Para aprovechar un lote del almacén de origen, crea una solicitud en «Nueva solicitud» e indica el lote sugerido en observaciones. No se reserva ni se garantiza ese lote hasta que Almacén confirme el surtido.")
+
+def inventory_summary(stock,user,catalog):
+    """Read-only inventory dashboard. Missing counts are not assumed to be zero."""
+    from solicitudes_unificadas import valid_marketing_lot, PRODUCTS, warehouse_name
+    st.caption("Consulta las existencias registradas por almacén, independientemente de las solicitudes.")
+    marketing=stock.lots(user,"Marketing")
+    products=stock.lots(user,"Almacén")
+    st.subheader("Almacén de Marketing")
+    st.caption("Entradas y salidas registradas de productos y promocionales.")
+    def requestable(r):
+        return (r["warehouse"] in stock.warehouses and r.get("registry_number") is not None
+                and (r.get("promo_number") is not None or bool(r.get("registry_sap")))
+                and valid_marketing_lot(r))
+    locations=sorted(set(stock.warehouses)|{r["warehouse"] for r in marketing})
+    a,b,c=st.columns(3)
+    a.metric("Piezas registradas",f"{sum(r['quantity'] for r in marketing):,}" if marketing else "Sin registro")
+    b.metric("Piezas disponibles para solicitar",f"{sum(r['quantity'] for r in marketing if requestable(r)):,}" if marketing else "Sin registro")
+    c.metric("Subalmacenes",len(stock.warehouses))
+    rows=[]
+    for wh in locations:
+        lots=[r for r in marketing if r["warehouse"]==wh]
+        rows.append({"Subalmacén":wh,"Piezas registradas":sum(r["quantity"] for r in lots) if lots else None,
+                     "Piezas disponibles para solicitar":sum(r["quantity"] for r in lots if requestable(r)) if lots else None,
+                     "Artículos con saldo":len({r["registry_number"] for r in lots if r["quantity"]>0}) if lots else None,
+                     "Último registro":local_time(max(r["updated_at"] for r in lots)) if lots else "Sin registro"})
+    display(rows)
+    with st.expander("Consultar existencias de Marketing por artículo y lote"):
+        rows=lot_rows(marketing)
+        display(rows);download(rows,"existencias_marketing","summary_mkt_download")
+
+    st.divider()
+    st.subheader("Almacén de productos")
+    st.caption("Existencias informadas por conteo de Almacén; no representan una consulta SAP en tiempo real. Actualiza los conteos después de movimientos y confirma el saldo antes del surtido.")
+    a,b,c=st.columns(3)
+    known={(r["center"],r["warehouse"],r["code"],r["name"]) for r in products}
+    active={(k[0],k[1],k[2],v["producto"]) for k,v in catalog.items()}
+    a.metric("Piezas registradas",f"{sum(r['quantity'] for r in products):,}" if products else "Sin conteos")
+    b.metric("Partidas con conteo",f"{len(active & known):,} / {len(active):,}")
+    c.metric("Subalmacenes con conteo",len({(r["center"],r["warehouse"]) for r in products}))
+    rows=[]
+    for center,wh in sorted({k[:2] for k in catalog}|{(r["center"],r["warehouse"]) for r in products}):
+        lots=[r for r in products if (r["center"],r["warehouse"])==(center,wh)]
+        location_active={k for k in active if k[:2]==(center,wh)}
+        rows.append({"Subalmacén":warehouse_name(PRODUCTS,center,wh),"Piezas registradas":sum(r["quantity"] for r in lots) if lots else None,
+                     "Partidas activas":len(location_active),"Partidas con conteo":len(location_active&known),
+                     "Último conteo":local_time(max(r["updated_at"] for r in lots)) if lots else "Sin conteos"})
+    display(rows)
+    with st.expander("Consultar existencias de productos por SAP y lote"):
+        rows=lot_rows(products)
+        display(rows);download(rows,"existencias_productos","summary_products_download")
+
+    st.subheader("Productos próximos a caducar")
+    st.caption("Solo lotes con piezas registradas. Verifica vigencia, saldo y liberación de Calidad antes de solicitar o disponer del producto.")
+    dated=[r for r in products if r["quantity"]>0 and r["expiry"]]
+    future=[(expiry_status(r["expiry"])[0],r) for r in dated]
+    cols=st.columns(4)
+    for col,title,lo,hi in zip(cols,["🔴 Vencidos / hoy","🟠 1–30 días","🟡 31–90 días","🟢 Más de 90 días"],[-10000000,1,31,91],[0,30,90,10000000]):
+        col.metric(title,f"{sum(r['quantity'] for d,r in future if lo<=d<=hi):,}" if products else "Sin conteos")
+    period=st.selectbox("Periodo de caducidad",["Próximos 90 días","Próximos 30 días","Próximos 60 días","Próximos 180 días","Vencidos / vencen hoy"],key="summary_exp_period")
+    horizon={"Próximos 30 días":30,"Próximos 60 días":60,"Próximos 90 días":90,"Próximos 180 días":180}
+    wh=st.selectbox("Subalmacén de productos",[None]+sorted({(r["center"],r["warehouse"]) for r in products}),
+                    format_func=lambda k:"Todos" if k is None else warehouse_name(PRODUCTS,*k),key="summary_exp_wh")
+    selected=[r for d,r in future if (not wh or (r["center"],r["warehouse"])==wh) and
+              (d<=0 if period=="Vencidos / vencen hoy" else 0<d<=horizon[period])]
+    rows=lot_rows(sorted(selected,key=lambda r:r["expiry"]))
+    if not products:st.info("Para mostrar existencias y próximas caducidades, Almacén debe registrar sus conteos desde «Almacén de productos → Próximos a caducar».")
+    else:
+        display(rows);download(rows,"caducidades_productos","summary_exp_download")

@@ -11,7 +11,7 @@ from catalogo import parse_catalog, conflicting_names
 from reportes import local_time, excel_report
 from stock import Stock
 from solicitudes_unificadas import UnifiedRequests, PRODUCTS, MARKETING, AREA_NAMES, warehouse_name
-from inventario_marketing import marketing_view, expiry_view, lot_label
+from inventario_marketing import marketing_view, expiry_view, lot_label, inventory_summary
 
 st.set_page_config(page_title="Gestión y Trazabilidad de Inventarios de Marketing", page_icon="📦", layout="wide")
 class SetupError(ValueError):
@@ -205,18 +205,19 @@ def request_table(rows):
 def line_table(rows,cancelled=False):
     show_table([{**r,"pending":0 if cancelled else r["qty"]-r["delivered"]} for r in rows],
       {"area_label":"Almacén general","almacen":"Subalmacén","center_label":"Centro","actual_sap":"SAP","internal_code":"Código promocional","producto":"Artículo","qty":"Solicitadas","delivered":"Surtidas","pending":"Pendientes"})
-def detail_view(r):
+def detail_view(r,area_filter=None):
     st.subheader(r["folio"])
     st.write(f"{STATUS_COLORS[r['status']]} **{r['status']}**")
+    if area_filter:st.caption("Totales del folio completo · partidas del almacén seleccionado")
     a,b,c=st.columns(3)
     a.metric("Solicitadas",r["requested"]);b.metric("Surtidas",r["supplied"]);c.metric("Pendientes",0 if r["status"]=="Cancelada" else r["requested"]-r["supplied"])
     st.write("**Solicitante:**",r["requester_name"]," · **Objetivo:**",r["reason"])
     st.write("**Actividad:**",r["detail"]," · **Destino:**",r["destination"])
     st.write("**Fecha requerida:**",r["needed_date"]," · **Prioridad:**",r["priority"])
     if r["notes"]:st.write("**Observaciones:**",r["notes"])
-    lines=workflow.details(user,r["id"]);line_table(lines,r["status"]=="Cancelada")
+    lines=[l for l in workflow.details(user,r["id"]) if not area_filter or l["area"]==area_filter];line_table(lines,r["status"]=="Cancelada")
     with st.expander("Salidas registradas",expanded=True):
-        show_table([{**d,"created_at":local_time(d["created_at"])} for d in workflow.deliveries(user,r["id"])],
+        show_table([{**d,"created_at":local_time(d["created_at"])} for d in workflow.deliveries(user,r["id"]) if not area_filter or d["area"]==area_filter],
           {"area_label":"Almacén general","almacen":"Subalmacén","actual_sap":"SAP","internal_code":"Código promocional","producto":"Artículo","qty":"Piezas","lot":"Lote","expiry":"Caducidad","created_at":"Fecha salida","actor_name":"Surtió","note":"Observaciones"})
     with st.expander("Bitácora"):
         show_table([{**e,"created_at":local_time(e["created_at"])} for e in workflow.events(user,r["id"])],
@@ -235,103 +236,104 @@ def detail_view(r):
     return lines
 
 if section=="Resumen":
-    st.title("Control de solicitudes")
-    st.caption("Seguimiento desde la solicitud de Marketing hasta la salida de Almacén.")
-    rows=workflow.requests(user)
-    cols=st.columns(4)
-    for col,status in zip(cols,ESTADOS):
-        col.metric(f"{STATUS_COLORS[status]} {status}",sum(r["status"]==status for r in rows))
-    pending=[r for r in rows if r["status"] in ("Pendiente","Parcial")]
-    a,b=st.columns(2)
-    a.metric("Piezas por surtir",sum(r["requested"]-r["supplied"] for r in pending))
-    b.metric("Solicitudes abiertas vencidas",sum(r["needed_date"]<today().isoformat() for r in pending))
-    st.subheader("Pedidos recientes")
-    request_table(rows[:25])
+    st.title("Resumen")
+    view=st.radio("Vista",["Solicitudes y pedidos recientes","Existencias por almacén"],horizontal=True,key="summary_view_v7")
+    if view=="Existencias por almacén":
+        inventory_summary(stock,user,CATALOG)
+    else:
+        st.subheader("Control de solicitudes")
+        st.caption("Seguimiento desde la solicitud de Marketing hasta la salida de Almacén.")
+        rows=workflow.requests(user)
+        cols=st.columns(4)
+        for col,status in zip(cols,ESTADOS):
+            col.metric(f"{STATUS_COLORS[status]} {status}",sum(r["status"]==status for r in rows))
+        pending=[r for r in rows if r["status"] in ("Pendiente","Parcial")]
+        a,b=st.columns(2)
+        a.metric("Piezas por surtir",sum(r["requested"]-r["supplied"] for r in pending))
+        b.metric("Solicitudes abiertas vencidas",sum(r["needed_date"]<today().isoformat() for r in pending))
+        st.subheader("Pedidos recientes")
+        request_table(rows[:25])
 
 elif section=="Nueva solicitud":
     st.title("Nueva solicitud")
-    st.caption("Agrega productos y promocionales de cualquier subalmacén en un solo folio.")
+    st.caption("Agrega productos y promocionales de ambos almacenes generales en un solo folio.")
     ss=st.session_state
-    if "draft_id_v5" not in ss:ss["draft_id_v5"]=ident()
-    if "draft_items_v5" not in ss:
-        prior=ss.pop("draft_items",{})
-        ss["draft_items_v5"]={(PRODUCTS,*k):n for k,n in prior.items() if isinstance(k,tuple) and len(k)==3}
-        ss.pop("draft_id",None)
-    draft=ss["draft_id_v5"]
-    items=ss["draft_items_v5"]
-    all_options={(PRODUCTS,*k):{"name":v["producto"],"code":k[2],"sap":k[2],"promo_code":"","available":None} for k,v in CATALOG.items()}
-    try:all_options.update(workflow.marketing_options(user))
+    if "draft_id_v7" not in ss:ss["draft_id_v7"]=ident()
+    if "draft_items_v7" not in ss:
+        ss["draft_items_v7"]={}
+        # Old unsent carts are not automatically resubmitted: avoid duplicate or changed origins.
+        previous=ss.get("draft_items_v5",ss.get("draft_items",{}))
+        if previous:
+            st.warning("La selección anterior del borrador debe volver a capturarse con el nuevo selector. Los folios registrados se conservan.")
+        ss.pop("draft_items_v5",None);ss.pop("draft_id_v5",None)
+        ss.pop("draft_items",None);ss.pop("draft_id",None)
+    draft=ss["draft_id_v7"]
+    items=ss["draft_items_v7"]
+    try:
+        all_options=workflow.request_options(user,CATALOG)
+        registry={str(r["number"]):r for r in stock.registry(user)}
     except Exception:
-        st.error("No se pudo consultar el saldo de Marketing. Revisa la conexión.")
+        st.error("No se pudo consultar el catálogo y los saldos de Marketing. Revisa la conexión.")
         st.stop()
-    obsolete=[k for k in items if k[0]==PRODUCTS and k not in all_options]
-    if obsolete:
-        for k in obsolete:del items[k]
-        st.warning("Se retiraron del borrador partidas del catálogo anterior que ya no existen (incluidas las de prueba). Los folios históricos se conservan.")
-    registry={str(r["number"]):r for r in stock.registry(user)}
     def meta(key):
         r=all_options.get(key)
         if r:return r
-        if key[0]==MARKETING and key[3] in registry:
-            item=registry[key[3]]
+        if key[0]==MARKETING and key[1] in registry:
+            item=registry[key[1]]
             promo=Stock.internal_number(item["promo_number"]) if item["promo_number"] is not None else ""
             return {"name":item["name"],"code":promo or item["sap"] or "SAP pendiente","sap":item["sap"] if not promo else "",
                     "promo_code":promo,"available":0}
-        return {"name":"Artículo no disponible","code":key[3],"sap":"","promo_code":"","available":None}
+        return {"name":key[2] or "Artículo no disponible","code":key[1],"sap":key[1] if key[0]==PRODUCTS else "",
+                "promo_code":"","available":0 if key[0]==MARKETING else None}
     def option_label(key):
         r=meta(key)
         label=f"{r['code']} · {r['name']}"
-        if key[0]==MARKETING:
-            label+=f" · {r['available'] or 0:,} pzas"
+        if key[0]==MARKETING:label+=f" · {r['available'] or 0:,} pzas"
         return label
     with st.container(border=True):
         st.subheader("1. Artículos solicitados")
-        a,b=st.columns([1,2])
-        area=a.selectbox("Almacén general",[PRODUCTS,MARKETING],format_func=lambda x:AREA_NAMES[x],key="new_area_v5")
-        choices=warehouse_options if area==PRODUCTS else [("",w) for w in stock.warehouses]
-        if choices:
-            center,wh=b.selectbox("Subalmacén",choices,format_func=lambda x:warehouse_name(area,*x),key="new_warehouse_"+area)
-            available=sorted([k for k in all_options if k[:3]==(area,center,wh)],
-                key=(lambda k:all_options[k]["name"].casefold()) if area==PRODUCTS else (lambda k:int(k[3])))
-            if area==MARKETING:
-                st.caption("Se muestran únicamente artículos con existencias vigentes registradas. La solicitud no reserva piezas; se comprueba el saldo al surtir.")
-            if not available:
-                st.info("Este subalmacén aún no tiene artículos disponibles para solicitar.")
-            else:
-                selected=st.multiselect("Selecciona productos y promocionales",available,format_func=option_label,
-                    placeholder="Buscar por nombre o código",max_selections=100,key="new_articles_"+hashlib.sha256(repr((area,center,wh)).encode()).hexdigest())
-                quantities={}
-                for k in selected:
-                    x,y=st.columns([3,1])
-                    x.text(option_label(k))
-                    quantities[k]=y.number_input("Piezas",min_value=1,max_value=1000000,value=1,step=1,
-                        key="new_qty_"+draft+hashlib.sha256(repr(k).encode()).hexdigest())
-                if st.button("Agregar selección al pedido",type="secondary",disabled=not selected):
-                    proposed=dict(items)
-                    for k,n in quantities.items():proposed[k]=proposed.get(k,0)+n
-                    if len(proposed)>100 or any(n>1000000 for n in proposed.values()):
-                        st.warning("Máximo 100 partidas y 1,000,000 piezas por partida.")
-                    elif any(k[0]==MARKETING and n>all_options.get(k,{}).get("available",0) for k,n in proposed.items()):
-                        st.warning("La cantidad supera la existencia registrada de un artículo de Marketing. Ajusta las piezas.")
-                    else:
-                        items.clear();items.update(proposed)
-                        st.success("Artículos agregados al pedido.")
+        area=st.radio("Almacén general",[PRODUCTS,MARKETING],format_func=lambda x:AREA_NAMES[x],horizontal=True,key="new_area_v7")
+        available=sorted([k for k in all_options if k[0]==area],
+            key=lambda k:(all_options[k]["name"].casefold(),all_options[k]["code"]))
+        if area==MARKETING:
+            st.caption("Saldo utilizable total de las ubicaciones de Marketing. La solicitud no reserva piezas; se valida el saldo al surtir.")
         else:
-            st.info("No hay subalmacenes configurados en esta área. Pide al administrador cargar el catálogo o habilitar las ubicaciones.")
+            st.caption("El subalmacén se identifica a partir del SAP y la descripción del producto. Almacén confirma el origen si existe en varias ubicaciones.")
+        if not available:
+            st.info("No hay artículos disponibles para solicitar en este almacén general.")
+        else:
+            selected=st.multiselect("Selecciona artículos",available,format_func=option_label,
+                placeholder="Buscar por nombre o código",max_selections=100,key="new_articles_v7_"+area)
+            quantities={}
+            for k in selected:
+                x,y=st.columns([3,1])
+                x.text(option_label(k))
+                quantities[k]=y.number_input("Piezas",min_value=1,max_value=1000000,value=1,step=1,
+                    key="new_qty_v7_"+draft+hashlib.sha256(repr(k).encode()).hexdigest())
+            if st.button("Agregar selección al pedido",type="secondary",disabled=not selected):
+                proposed=dict(items)
+                for k,n in quantities.items():proposed[k]=proposed.get(k,0)+n
+                if len(proposed)>100 or any(n>1000000 for n in proposed.values()):
+                    st.warning("Máximo 100 partidas y 1,000,000 piezas por partida.")
+                elif any(k[0]==MARKETING and n>all_options.get(k,{}).get("available",0) for k,n in proposed.items()):
+                    st.warning("La cantidad supera la existencia registrada de un artículo de Marketing. Ajusta las piezas.")
+                else:
+                    items.clear();items.update(proposed)
+                    st.success("Artículos agregados al pedido.")
         if items:
             rows=[]
             for k,n in items.items():
                 r=meta(k)
-                rows.append({"Almacén general":AREA_NAMES[k[0]],"Subalmacén":warehouse_name(k[0],k[1],k[2]),"SAP":r["sap"],"Código promocional":r.get("promo_code",""),
-                    "Artículo":r["name"],"Piezas":n,"Saldo registrado":str(r["available"]) if k[0]==MARKETING else "No integrado"})
+                rows.append({"Almacén general":AREA_NAMES[k[0]],"SAP":r["sap"],"Código promocional":r.get("promo_code",""),
+                    "Artículo":r["name"],"Piezas":n,"Saldo registrado":str(r["available"]) if k[0]==MARKETING else "Consultar existencias"})
             show_table(rows)
             invalid=[k for k,n in items.items() if k not in all_options or (k[0]==MARKETING and n>all_options[k]["available"])]
             if invalid:st.warning("Hay partidas que ya no están disponibles o cuyo saldo cambió. Retíralas y vuelve a seleccionarlas antes de registrar.")
-            remove=st.selectbox("Quitar una partida",list(items),format_func=lambda k:f"{AREA_NAMES[k[0]]} · {k[2]} · {meta(k)['name']}",index=None,key="remove_v5")
+            remove=st.selectbox("Quitar una partida",list(items),format_func=lambda k:f"{AREA_NAMES[k[0]]} · {option_label(k)}",index=None,key="remove_v7")
             if st.button("Quitar seleccionado",disabled=remove is None):
                 del items[remove];st.rerun()
-            if st.button("Vaciar borrador",key="clear_order_v6"):
-                items.clear();ss["draft_id_v5"]=ident();st.rerun()
+            if st.button("Vaciar borrador",key="clear_order_v7"):
+                items.clear();ss["draft_id_v7"]=ident();st.rerun()
             st.caption(f"{len(items)} partidas · {sum(items.values()):,} piezas")
         else:st.info("Agrega uno o más artículos al pedido.")
     with st.container(border=True):
@@ -347,45 +349,46 @@ elif section=="Nueva solicitud":
             ok=st.form_submit_button("Registrar solicitud",type="primary")
         if ok:
             try:
-                folio=workflow.create(user,draft,reason,detail,dest,needed,priority,notes,list(items.items()))
+                folio=workflow.create_auto(user,draft,reason,detail,dest,needed,priority,notes,list(items.items()))
             except BusinessError as e:st.error(str(e))
             except Exception:st.error("No se pudo confirmar el registro. Reintenta sin cambiar el pedido o revisa el historial.")
             else:
                 ss["flash"]=f"Solicitud registrada: {folio}. Almacén ya puede consultarla."
-                ss.pop("draft_id_v5",None);ss.pop("draft_items_v5",None);st.rerun()
+                ss.pop("draft_id_v7",None);ss.pop("draft_items_v7",None);st.rerun()
 
 elif section=="Surtir pedidos":
     st.title("Surtido de pedidos")
-    st.caption("Filtra por almacén general y subalmacén. Cada salida por lote queda vinculada al folio.")
+    st.caption("Cada salida queda vinculada al folio, artículo, lote y almacén real.")
+    area=st.radio("Almacén responsable",[PRODUCTS,MARKETING],format_func=lambda k:AREA_NAMES[k],horizontal=True,key="dispatch_area_v7")
+    st.subheader(AREA_NAMES[area])
     all_rows=[r for r in workflow.requests(user) if r["status"] in ("Pendiente","Parcial")]
-    pending_by_order={r["id"]:[l for l in workflow.details(user,r["id"]) if l["delivered"]<l["qty"]] for r in all_rows}
+    pending_by_order={r["id"]:[l for l in workflow.details(user,r["id"]) if l["delivered"]<l["qty"] and l["area"]==area] for r in all_rows}
+    all_rows=[r for r in all_rows if pending_by_order[r["id"]]]
     a,b=st.columns(2)
-    area=a.selectbox("Almacén general",[None,PRODUCTS,MARKETING],format_func=lambda k:"Todos" if k is None else AREA_NAMES[k],key="dispatch_area_v5")
-    locations=sorted({(l["area"],l["center_label"],l["almacen"]) for lines in pending_by_order.values() for l in lines if area is None or l["area"]==area})
-    wh=b.selectbox("Subalmacén",[None]+locations,format_func=lambda w:"Todos" if w is None else f"{AREA_NAMES[w[0]]} · {warehouse_name(*w)}",key="dispatch_warehouse_v5")
-    def matches(l):
-        return (area is None or l["area"]==area) and (wh is None or (l["area"],l["center_label"],l["almacen"])==wh)
-    all_rows=[r for r in all_rows if any(matches(l) for l in pending_by_order[r["id"]])]
-    if not all_rows:st.info("No hay pedidos pendientes para este filtro.")
+    a.metric("Folios pendientes",len(all_rows))
+    b.metric("Piezas pendientes",sum(l["qty"]-l["delivered"] for lines in pending_by_order.values() for l in lines))
+    if not all_rows:st.info("No hay pedidos pendientes en este almacén.")
     else:
-        selected=st.selectbox("Solicitud pendiente",all_rows,format_func=req_label,index=None,placeholder="Selecciona un folio")
-        if selected:
-            lines=[l for l in detail_view(selected) if l["delivered"]<l["qty"] and matches(l)]
+        by_id={r["id"]:r for r in all_rows}
+        rid=st.selectbox("Solicitud pendiente",list(by_id),format_func=lambda k:req_label(by_id[k]),index=None,placeholder="Selecciona un folio",key="dispatch_request_v7_"+area)
+        if rid:
+            selected=by_id[rid]
+            lines=[l for l in detail_view(selected,area) if l["delivered"]<l["qty"]]
             if lines:
                 st.subheader("Registrar salida")
-                line=st.selectbox("Partida a surtir",lines,format_func=lambda l:f"{l['area_label']} · {l['almacen']} · {l['article_code']} · {l['producto']} ({l['qty']-l['delivered']} pendientes)",index=None)
+                line=st.selectbox("Partida a surtir",lines,format_func=lambda l:f"{l['article_code']} · {l['producto']} ({l['qty']-l['delivered']} pendientes)",index=None)
                 if line:
                     pending=line["qty"]-line["delivered"]
                     if line["area"]==MARKETING:
                         lots=workflow.eligible_lots(user,line)
                         if not lots:
-                            st.warning("Ya no hay lotes utilizables con saldo en este subalmacén. La partida queda pendiente.")
+                            st.warning("Ya no hay lotes utilizables con saldo en las ubicaciones habilitadas. La partida queda pendiente.")
                             st.stop()
                         options={r["id"]:r for r in lots}
-                        chosen=st.selectbox("Lote registrado en Marketing",list(options),format_func=lambda k:lot_label(options[k]),index=None,key="dispatch_lot_"+line["id"])
+                        chosen=st.selectbox("Lote registrado en Marketing",list(options),format_func=lambda k:f"{options[k]['warehouse']} · {lot_label(options[k])}",index=0 if len(options)==1 else None,key="dispatch_lot_v7_"+line["id"])
                         if chosen is None:st.stop()
                         lot=options[chosen]
-                        st.caption(f"Lote: {lot['lot'] or 'No aplica'} · Caducidad: {lot['expiry'] or 'No aplica'} · saldo: {lot['quantity']:,} piezas")
+                        st.caption(f"Subalmacén: {lot['warehouse']} · Lote: {lot['lot'] or 'No aplica'} · Caducidad: {lot['expiry'] or 'No aplica'} · saldo: {lot['quantity']:,} piezas")
                         st.info("Confirma la entrega física y la liberación de los productos con caducidad. Al guardar se descontará el saldo de este lote.")
                         key="dispatch_v5_"+line["id"]+"_"+chosen
                         if key not in st.session_state:st.session_state[key]=ident()
@@ -405,7 +408,18 @@ elif section=="Surtir pedidos":
                                     st.session_state["flash"]=f"Salida de {qty} piezas descontada de Marketing. Estado: {status}."
                                     st.rerun()
                     else:
-                        key="dispatch_v5_"+line["id"]
+                        origins=workflow.product_origins(user,line)
+                        if not origins:
+                            st.warning("El producto ya no tiene una ubicación válida para este folio. Revisa el catálogo antes de surtir.")
+                            st.stop()
+                        if len(origins)==1:
+                            origin=origins[0]
+                            st.info("Subalmacén asignado automáticamente: "+warehouse_name(PRODUCTS,*origin))
+                        else:
+                            st.caption("Este producto pertenece a varias ubicaciones. Confirma el origen físico de esta salida.")
+                            origin=st.selectbox("Subalmacén de surtido",origins,format_func=lambda k:warehouse_name(PRODUCTS,*k),index=None,key="dispatch_origin_"+line["id"])
+                            if origin is None:st.stop()
+                        key="dispatch_v7_"+line["id"]+"_"+hashlib.sha256(repr(origin).encode()).hexdigest()
                         if key not in st.session_state:st.session_state[key]=ident()
                         with st.form("form_"+st.session_state[key]):
                             a,b,c=st.columns(3)
@@ -415,7 +429,7 @@ elif section=="Surtir pedidos":
                             note=st.text_input("Observaciones (opcional)",max_chars=500)
                             ok=st.form_submit_button("Confirmar salida",type="primary")
                         if ok:
-                            try:status=workflow.deliver_product(user,line["id"],qty,lot,expiry,note,st.session_state[key])
+                            try:status=workflow.deliver_product(user,line["id"],qty,lot,expiry,note,st.session_state[key],origin=origin)
                             except BusinessError as e:st.error(str(e))
                             except Exception:st.error("No se pudo confirmar la salida. Consulta la bitácora antes de reintentar.")
                             else:

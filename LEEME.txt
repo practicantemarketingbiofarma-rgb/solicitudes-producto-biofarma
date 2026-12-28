@@ -1,39 +1,60 @@
 GESTIÓN Y TRAZABILIDAD DE INVENTARIOS DE MARKETING
-Corrección: SAP oficial exclusivo de productos; consecutivo de promocionales.
+Actualización: solicitudes sin subalmacén, surtido por área, existencias y caducidades.
 
-INSTALAR
-- Haz copia de seguridad del repositorio y base privada.
-- Reemplaza juntos app.py, stock.py, inventario_marketing.py,
-  solicitudes_unificadas.py y reportes.py. Conserva db.py,
-  carga_marketing.py y los demás archivos/Secrets de la versión anterior.
-- No subas los XLSX ni las credenciales a GitHub. No necesitas cargar
-  nuevamente el catálogo SAP ni los inventarios ya registrados.
+INSTALACIÓN (sobre la aplicación existente)
+1. Descomprime el ZIP.
+2. Entra al repositorio privado solicitudes-producto-biofarma, rama main.
+3. Add file > Upload files. Sube juntos los siete archivos .py que contiene el ZIP;
+   acepta sustituir los archivos existentes, conservando exactamente sus nombres.
+   No subas el archivo ZIP ni archivos renombrados como app (1).py.
+4. Commit changes. Espera la actualización automática en Streamlit.
+5. Si no se actualiza, desde Manage app elige Reboot app y espera a que arranque.
 
-CAMBIOS
-- Nueva solicitud, inventario, surtido, historial y reportes distinguen
-  SAP (productos) y Código promocional (materiales). Se conservan las
-  claves oficiales, incluidos ceros iniciales, y las claves promocionales
-  anteriores. Los códigos promocionales nuevos se generan consecutivos
-  a partir de la última clave promocional, no de los productos.
-- Los artículos viejos sin SAP siguen en la base y en la vista de
-  pendientes, pero no se permiten nuevas recepciones, solicitudes o
-  surtidos de ellos hasta vincular una clave oficial.
-- Catálogo único > Vincular SAP pendiente permite elegir el producto
-  correcto del catálogo oficial o capturar una clave verificada.
-  Vincula PRIORITARIAMENTE cualquier producto pendiente con existencias.
-- Catálogo único > Agregar productos SAP permite seleccionar varios de
-  los productos maestros ya cargados en Almacén de productos. Conserva
-  nombre y clave, no importa saldos ni modifica el catálogo de origen.
-  No se vinculan automáticamente nombres parecidos. Si el código ya
-  existe se omite; si hay conflicto exacto de nombre queda para revisión.
-- Catálogo único > Agregar artículo exige SAP oficial para productos;
-  a los promocionales se les asigna su código automático.
-- Se retiran del borrador las partidas obsoletas del catálogo anterior
-  (incluidas las de prueba). Se añadió Vaciar borrador. Los folios
-  registrados no se eliminan.
+No necesitas crear otro proyecto Supabase, editar Secrets ni volver a importar
+los catálogos e inventarios. El código amplía la base existente con dos tablas
+auxiliares (orígenes posibles y orígenes reales de las salidas), sin borrar folios
+ni saldos previos. El usuario PostgreSQL de la aplicación debe conservar sus
+permisos de creación de tablas en el esquema privado. Mantén el repositorio
+privado; no subas credenciales ni archivos con inventarios reales.
 
-VALIDACIÓN
-- Se comprobaron 32 pruebas locales de backend SQLite y una migración de
-  la versión anterior con folio, saldo y código promocional conservados.
-- Pendiente validar en el despliegue real de Streamlit/Supabase.
-- No se modifica el catálogo SAP de origen ni se crean claves en SAP.
+NUEVA SOLICITUD
+- Dos almacenes generales: Productos y Marketing. Sin selector de subalmacén.
+- Busca SAP real y nombre para productos, código promocional solo para
+  promocionales. Puedes agregar varias partidas de ambas áreas a un folio.
+- Un producto presente en distintas ubicaciones con igual SAP y descripción
+  aparece una sola vez. Si el mismo SAP tiene distintas descripciones, estas
+  permanecen diferenciadas para prevenir confusiones.
+- Las existencias solicitables de Marketing suman las ubicaciones habilitadas;
+  no quedan reservadas. Se validan nuevamente en la salida.
+- Al cambiar de versión, un borrador sin registrar puede requerir recaptura;
+  los folios registrados no cambian.
+
+SURTIR PEDIDOS
+- Elige almacén de productos o de Marketing; se muestran sus partidas pendientes.
+- Productos: el origen se asigna según el catálogo; si existe en varias
+  ubicaciones, el surtidor confirma el origen físico. Captura lote, caducidad
+  y cantidad de cada salida. Permite surtidos parciales desde distintos orígenes.
+- Marketing: selecciona el lote con saldo; la ubicación sale del lote, y al
+  guardar la salida se descuenta de su saldo.
+- Historial y Excel conservan SAP, código promocional (cuando corresponde),
+  folio, lote, caducidad, cantidades y origen real de las salidas.
+
+RESUMEN > EXISTENCIAS POR ALMACÉN
+- Vista independiente de Solicitudes y pedidos recientes.
+- Marketing: saldo por ubicación, artículo y lote.
+- Productos: últimos conteos registrados por lote en la aplicación,
+  cobertura de partidas activas y cantidades informadas. No es sincronización
+  en vivo con SAP ni se descuenta automáticamente del conteo al surtir.
+  Actualiza el conteo de Almacén después de movimientos, registrando el saldo
+  físico total desde Almacén de productos > Próximos a caducar >
+  Registrar / actualizar conteo de Almacén.
+- Próximos a caducar: semáforo, 30/60/90/180 días, vencidos separados,
+  búsqueda por ubicación y descarga Excel. Verifica liberación y saldo
+  con Almacén/Calidad antes de disponer de un producto.
+- Sin conteo no equivale a saldo cero.
+
+VERIFICACIÓN
+Pruebas locales: 25 pruebas de inventario/solicitudes y 10 de la versión base.
+Se verificaron registros mixtos, SAP original, surtido desde orígenes distintos,
+cantidades, idempotencia, permisos e historial/Excel. No se realizó una prueba
+contra la instancia Supabase/Streamlit del usuario ni se alteraron sus datos.
