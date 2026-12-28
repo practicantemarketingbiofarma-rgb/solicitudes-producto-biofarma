@@ -195,6 +195,8 @@ class Database:
         with self.tx(True) as c:
             line=self.run(c,"SELECT * FROM lines WHERE id=?",(line_id,)).fetchone()
             if line is None: raise BusinessError("La partida no existe.")
+            if line["centro"]=="__MKT_SOLICITUD__":
+                raise BusinessError("Esta partida se surte mediante el módulo de Marketing y su lote registrado.")
             r=self._request(c,line["request_id"])
             existing=self.run(c,"SELECT line_id,actor FROM deliveries WHERE id=?",(delivery_id,)).fetchone()
             if existing:

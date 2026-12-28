@@ -221,7 +221,7 @@ def date_input(label,key):
         max_value=today()+timedelta(days=365*30),format="DD/MM/YYYY",key=key)
 
 def marketing_view(stock,user,catalog):
-    st.title("Almacenes de Marketing")
+    st.title("Almacén de Marketing")
     st.caption("Control de productos y materiales promocionales por ubicación, lote y movimiento.")
     lots=sorted(stock.lots(user,"Marketing"),key=lambda r:(r.get("registry_number") or 2147483647,r["warehouse"],r["lot"]))
     locations=sorted(set(stock.warehouses)|{r["warehouse"] for r in lots})
@@ -232,11 +232,11 @@ def marketing_view(stock,user,catalog):
         for i,location in enumerate(locations):
             qty=sum(r["quantity"] for r in lots if r["warehouse"]==location)
             cols[i%len(cols)].metric(location,f"{qty:,}",help="Piezas físicas registradas, incluidas las bloqueadas por caducidad.")
-    options=["Existencias","Bitácora","Catálogo único"]
+    options=["Existencias","Catálogo único","Próximos a caducar","Bitácora"]
     if user["role"] in ("Marketing","Administrador"):
-        options+=["Registrar entrada","Registrar salida"]
+        options+=["Registrar entrada"]
     if user["role"]=="Administrador":options+=["Cargar Excel privado"]
-    tab=st.radio("Operación",options,horizontal=True,key="mk_tab")
+    tab=st.radio("Operación",options,horizontal=True,key="mk_tab_v5")
     if tab=="Existencias":
         a,b,c=st.columns([1,1,2])
         location=a.selectbox("Almacén",["Todos"]+locations,key="mk_filter")
@@ -249,7 +249,9 @@ def marketing_view(stock,user,catalog):
         rows=lot_rows(filtered)
         display(rows)
         download(rows,"existencias_marketing","mk_inventory_download")
-        st.caption("Las piezas vencidas o que vencen hoy se conservan visibles para control, pero no pueden registrarse como salida para Marketing.")
+        st.caption("Para solicitar promocionales o productos, usa Nueva solicitud y selecciona Almacén de Marketing. Las salidas se descuentan al surtir el folio. Los lotes vencidos o que vencen hoy quedan bloqueados.")
+    elif tab=="Próximos a caducar":
+        expiry_view(stock,user,catalog,area_filter="Marketing")
     elif tab=="Bitácora":
         wh=st.selectbox("Almacén",["Todos"]+locations,key="mk_history_wh")
         rows=history_rows([r for r in stock.history(user) if wh=="Todos" or r["warehouse"]==wh])
@@ -294,51 +296,19 @@ def marketing_view(stock,user,catalog):
             if not confirm:st.warning("Confirma la recepción física.")
             else:batch_operation(prefix,lambda op:stock.receive_registered_batch(user,warehouse,items,reference,note,op),
                 lambda r:f"Entrada registrada: {r['partidas']} partidas, {r['piezas']:,} piezas.")
-    elif tab=="Registrar salida":
-        st.subheader("Salida de varios artículos")
-        allowed=[r for r in lots if r["warehouse"] in stock.warehouses and r["quantity"]>0
-            and (not r["expiry"] or r["expiry"]>today().isoformat())
-            and (r.get("category",r["kind"])=="Promocional" or bool(r["expiry"]))]
-        if not allowed:
-            st.info("No hay artículos registrados con saldo y vigencia válida para retirar.")
-            return
-        wh=st.selectbox("Almacén de origen",sorted({r["warehouse"] for r in allowed}),key="mk_out_wh")
-        scope=sorted([r for r in allowed if r["warehouse"]==wh],key=lambda r:(r.get("registry_number") or 2147483647,r["expiry"] or "9999-12-31",r["name"]))
-        choices={r["id"]:r for r in scope}
-        lids=st.multiselect("Seleccionar productos, promocionales y lotes",list(choices),
-            format_func=lambda k:lot_label(choices[k]),key="mk_out_lots",max_selections=100)
-        if not lids:return
-        st.warning("Antes de utilizar productos con caducidad, confirma su vigencia, condiciones y liberación con Almacén/Calidad.")
-        prefix="withdraw_multi_"+hashlib.sha256(repr(lids).encode()).hexdigest()
-        opid=operation_id(prefix)
-        with st.form("mk_out_multi_"+opid):
-            items=[]
-            for i,lid in enumerate(lids):
-                row=choices[lid]
-                days,status=expiry_status(row["expiry"])
-                a,b=st.columns([3,1])
-                a.text(lot_label(row))
-                a.caption(f"Caducidad: {row['expiry'] or 'No aplica'} · {status}")
-                qty=b.number_input("Piezas a entregar",min_value=1,max_value=min(row["quantity"],1000000),value=1,step=1,key=f"mk_out_qty_{opid}_{i}")
-                items.append((lid,qty))
-            reason=st.selectbox("Objetivo común de la salida",MOTIVOS,index=None)
-            reference=st.text_input("Campaña / destinatario *",max_chars=300)
-            note=st.text_area("Observaciones (especificar si seleccionas Otro)",max_chars=1000)
-            confirm=st.checkbox("Confirmo la entrega física de todas las partidas y las autorizaciones correspondientes.")
-            ok=st.form_submit_button("Guardar salida múltiple",type="primary")
-        if ok:
-            if not confirm:st.warning("Confirma la entrega y autorización.")
-            else:batch_operation(prefix,lambda op:stock.withdraw_batch(user,wh,items,reason,reference,note,op),
-                lambda r:f"Salida registrada: {r['partidas']} partidas, {r['piezas']:,} piezas.")
 
-def expiry_view(stock,user,catalog):
-    st.title("Productos próximos a caducar")
+def expiry_view(stock,user,catalog,area_filter=None):
+    st.subheader("Productos próximos a caducar")
     st.caption("Consulta las piezas registradas por lote y almacén, ordenadas por fecha de caducidad.")
-    st.info("Las existencias de Almacén de origen son conteos informados, no inventario SAP en tiempo real ni reservas. Confirma el saldo y la liberación con Almacén/Calidad antes de solicitar o utilizar producto.")
+    if area_filter=="Marketing":
+        st.info("Saldos registrados de Marketing. Antes de disponer de productos con caducidad, confirma vigencia y liberación de Calidad.")
+    else:
+        st.info("Saldos de Almacén de origen informados por conteo, no inventario SAP en tiempo real. Confirma saldo y liberación con Almacén/Calidad.")
     tabs=["Consultar caducidades"]
-    if user["role"] in ("Almacén","Administrador"):
+    if area_filter!="Marketing" and user["role"] in ("Almacén","Administrador"):
         tabs+=["Registrar / actualizar conteo de Almacén","Bitácora de conteos"]
-    tab=st.radio("Operación",tabs,horizontal=True,key="exp_tab")
+    suffix=area_filter or "general"
+    tab=st.radio("Caducidades",tabs,horizontal=True,key="exp_tab_"+suffix)
     if tab=="Registrar / actualizar conteo de Almacén":
         if not catalog:
             st.warning("Primero carga el catálogo SAP privado.")
@@ -377,7 +347,7 @@ def expiry_view(stock,user,catalog):
         rows=history_rows(stock.history(user,"Almacén"))
         display(rows);download(rows,"conteos_almacen","count_history_download")
         return
-    all_rows=[r for r in stock.lots(user) if r["expiry"] and r["quantity"]>0]
+    all_rows=[r for r in stock.lots(user,area_filter) if r["expiry"] and r["quantity"]>0]
     c1,c2,c3,c4=st.columns(4)
     days_by_id={r["id"]:expiry_status(r["expiry"])[0] for r in all_rows}
     c1.metric("🔴 Vencido / hoy",sum(r["quantity"] for r in all_rows if days_by_id[r["id"]]<=0))
@@ -385,14 +355,17 @@ def expiry_view(stock,user,catalog):
     c3.metric("🟡 31–90 días",sum(r["quantity"] for r in all_rows if 30<days_by_id[r["id"]]<=90))
     c4.metric("🟢 Más de 90 días",sum(r["quantity"] for r in all_rows if days_by_id[r["id"]]>90))
     a,b,c=st.columns([1,1,1])
-    area=a.selectbox("Área",["Todas","Almacén","Marketing"],key="exp_area")
+    if area_filter:
+        a.caption("Almacén de Marketing" if area_filter=="Marketing" else "Almacén de productos")
+        area=area_filter
+    else:area=a.selectbox("Área",["Todas","Almacén","Marketing"],key="exp_area")
     subset=[r for r in all_rows if area=="Todas" or r["area"]==area]
     locations=sorted({(r["area"],r["center"],r["warehouse"]) for r in subset})
     location=b.selectbox("Almacén",[None]+locations,format_func=lambda k:"Todos" if k is None else
-        f"{k[0]} · {k[2]}"+(f" · Centro {k[1]}" if k[1] else ""),key="exp_wh")
+        f"{k[0]} · {k[2]}"+(f" · Centro {k[1]}" if k[1] else ""),key="exp_wh_"+suffix)
     horizon=c.selectbox("Periodo",["Próximos 90 días","Próximos 30 días","Próximos 60 días","Próximos 180 días","Todos los vigentes","Vencidos / vencen hoy"],
-        key="exp_horizon")
-    search=st.text_input("Buscar SAP, producto o lote",key="exp_search").strip().casefold()
+        key="exp_horizon_"+suffix)
+    search=st.text_input("Buscar SAP, producto o lote",key="exp_search_"+suffix).strip().casefold()
     limits={"Próximos 90 días":90,"Próximos 30 días":30,"Próximos 60 días":60,"Próximos 180 días":180}
     def matches(r):
         days=days_by_id[r["id"]]
@@ -405,5 +378,5 @@ def expiry_view(stock,user,catalog):
     if not all_rows:
         st.info("Aún no hay existencias con caducidad registradas. Almacén debe capturar los lotes y su saldo; Marketing puede registrar sus recepciones.")
     else:display(rows)
-    download(rows,"productos_caducidad","exp_download")
+    download(rows,"productos_caducidad","exp_download_"+suffix)
     st.caption("Para aprovechar un lote del almacén de origen, crea una solicitud en «Nueva solicitud» e indica el lote sugerido en observaciones. No se reserva ni se garantiza ese lote hasta que Almacén confirme el surtido.")

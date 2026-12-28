@@ -15,9 +15,9 @@ def excel_report(db,user,requests):
     for r in requests:
         header.append([r["folio"],local_time(r["created_at"]),r["requester_name"],r["reason"],r["detail"],r["destination"],r["needed_date"],r["priority"],r["status"],r["requested"],r["supplied"],0 if r["status"]=="Cancelada" else r["requested"]-r["supplied"],r["notes"]])
         for l in db.details(user,r["id"]):
-            lines.append([r["folio"],l["centro"],l["almacen"],l["sap"],l["producto"],l["qty"],l["delivered"],0 if r["status"]=="Cancelada" else l["qty"]-l["delivered"],r["status"]])
+            lines.append([r["folio"],l.get("center_label",l["centro"]),l["almacen"],l.get("actual_sap",l["sap"]),l["producto"],l["qty"],l["delivered"],0 if r["status"]=="Cancelada" else l["qty"]-l["delivered"],r["status"],l.get("area_label","Almacén de productos"),l.get("internal_code","")])
         for d in db.deliveries(user,r["id"]):
-            deliveries.append([d["folio"],d["centro"],d["almacen"],d["sap"],d["producto"],d["qty"],d["lot"],d["expiry"],local_time(d["created_at"]),d["actor_name"],d["note"]])
+            deliveries.append([d["folio"],d.get("center_label",d["centro"]),d["almacen"],d.get("actual_sap",d["sap"]),d["producto"],d["qty"],d["lot"],d["expiry"],local_time(d["created_at"]),d["actor_name"],d["note"],d.get("area_label","Almacén de productos"),d.get("internal_code","")])
         for e in db.events(user,r["id"]):
             events.append([r["folio"],local_time(e["created_at"]),e["actor_name"],e["action"],e["detail"]])
     def sheet(name,headers,rows):
@@ -36,7 +36,7 @@ def excel_report(db,user,requests):
         for row in s.iter_rows(min_row=2):
             for c in row: c.alignment=Alignment(vertical="center",wrap_text=True)
     sheet("Solicitudes",cols,header)
-    sheet("Partidas",["Folio","Centro","Almacén","SAP","Producto","Solicitadas","Surtidas","Pendientes","Estado"],lines)
-    sheet("Salidas",["Folio","Centro","Almacén","SAP","Producto","Piezas","Lote","Caducidad","Fecha salida (MX)","Surtió","Observaciones"],deliveries)
+    sheet("Partidas",["Folio","Centro","Almacén","SAP","Producto","Solicitadas","Surtidas","Pendientes","Estado","Almacén general","Código interno"],lines)
+    sheet("Salidas",["Folio","Centro","Almacén","SAP","Producto","Piezas","Lote","Caducidad","Fecha salida (MX)","Surtió","Observaciones","Almacén general","Código interno"],deliveries)
     sheet("Bitácora",["Folio","Fecha (MX)","Usuario","Acción","Detalle"],events)
     out=BytesIO();wb.save(out);return out.getvalue()
