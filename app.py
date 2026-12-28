@@ -12,6 +12,10 @@ from reportes import local_time, excel_report
 from stock import Stock
 from solicitudes_unificadas import UnifiedRequests, PRODUCTS, MARKETING, AREA_NAMES, warehouse_name
 from inventario_marketing import marketing_view, expiry_view, lot_label, inventory_summary
+from inventory_operations import InventoryOperations
+from inventarios_ui import inventory_view, movement_view
+from user_directory import UserDirectory
+from usuarios_ui import users_view, password_view
 
 st.set_page_config(page_title="Gestión y Trazabilidad de Inventarios de Marketing", page_icon="📦", layout="wide")
 class SetupError(ValueError):
@@ -152,7 +156,18 @@ except Exception as exc:
     st.error("No se pudo abrir la base de datos. Revisa la conexión y configuración.")
     st.caption("Referencia de diagnóstico: "+reference)
     st.stop()
+try:
+    directory=UserDirectory(db,users)
+    directory.init()
+    users=directory.login_users()
+except Exception as e:
+    st.error("No se pudo habilitar el directorio de usuarios. Contacta al administrador.")
+    st.caption("Referencia de diagnóstico: "+safe_reference("USUARIOS",e))
+    st.stop()
 user=require_login(st,users,db)
+if users[user["email"]].get("must_change"):
+    password_view(directory,user,required=True)
+    st.stop()
 try:
     CATALOG=db.catalog(user)
 except Exception:
@@ -162,6 +177,8 @@ try:
     stock=Stock(db,config.get("marketing_warehouses",[]))
     workflow=UnifiedRequests(db,stock)
     workflow.init()
+    inventory_ops=InventoryOperations(stock)
+    inventory_ops.init()
 except Exception as e:
     st.error("No se pudo habilitar el control de almacenes. Contacta al administrador.")
     st.caption("Referencia de diagnóstico: "+safe_reference("INVENTARIO",e))
@@ -180,7 +197,9 @@ st.sidebar.caption(user["role"])
 sections=["Resumen"]
 if user["role"] in ("Marketing","Administrador"): sections.append("Nueva solicitud")
 if user["role"] in ("Almacén","Administrador"): sections.append("Surtir pedidos")
-sections.extend(["Historial y reportes","Almacén de productos","Almacén de Marketing"])
+sections.extend(["Historial y reportes","Inventarios y movimientos","Almacén de productos","Almacén de Marketing"])
+if user["role"]=="Administrador":sections.append("Usuarios")
+sections.append("Mi cuenta")
 section=st.sidebar.radio("Sección",sections)
 if st.sidebar.button("Cerrar sesión",use_container_width=True):
     for k in list(st.session_state): del st.session_state[k]
@@ -455,16 +474,24 @@ elif section=="Historial y reportes":
         chosen=st.selectbox("Ver detalle de un folio",rows,format_func=req_label,index=None)
         if chosen:detail_view(chosen)
     st.caption("El filtro de fechas corresponde al registro de la solicitud. El Excel incluye todas las salidas de los folios seleccionados.")
+elif section=="Inventarios y movimientos":
+    inventory_view(inventory_ops,workflow,user,CATALOG)
+elif section=="Usuarios":
+    users_view(directory,user)
+elif section=="Mi cuenta":
+    password_view(directory,user)
 elif section=="Almacén de Marketing":
-    marketing_view(stock,user,CATALOG)
+    marketing_view(stock,user,CATALOG,inventory_ops,workflow)
 elif section=="Almacén de productos":
     st.title("Almacén de productos")
     st.caption("Productos del catálogo SAP organizados por centro y subalmacén.")
-    options=["Catálogo SAP","Próximos a caducar"]
+    options=["Catálogo SAP","Próximos a caducar","Movimientos"]
     if user["role"]=="Administrador":options.append("Cargar catálogo")
     operation=st.radio("Operación",options,horizontal=True,key="products_operation")
     if operation=="Próximos a caducar":
         expiry_view(stock,user,CATALOG,area_filter="Almacén")
+    elif operation=="Movimientos":
+        movement_view(inventory_ops,workflow,user,"Almacén")
     elif operation=="Cargar catálogo":
         st.subheader("Cargar catálogo privado")
         st.caption("El catálogo se guarda en la base de datos. No se publica en GitHub.")

@@ -255,7 +255,7 @@ def date_input(label,key):
     return st.date_input(label,value=None,min_value=date(1900,1,1),
         max_value=today()+timedelta(days=365*30),format="DD/MM/YYYY",key=key)
 
-def marketing_view(stock,user,catalog):
+def marketing_view(stock,user,catalog,inventory_ops=None,workflow=None):
     st.title("Almacén de Marketing")
     st.caption("Control de productos y materiales promocionales por ubicación, lote y movimiento.")
     lots=sorted(stock.lots(user,"Marketing"),key=lambda r:(r.get("registry_number") or 2147483647,r["warehouse"],r["lot"]))
@@ -288,10 +288,14 @@ def marketing_view(stock,user,catalog):
     elif tab=="Próximos a caducar":
         expiry_view(stock,user,catalog,area_filter="Marketing")
     elif tab=="Bitácora":
-        wh=st.selectbox("Almacén",["Todos"]+locations,key="mk_history_wh")
-        rows=history_rows([r for r in stock.history(user) if wh=="Todos" or r["warehouse"]==wh])
-        display(rows)
-        download(rows,"movimientos_marketing","mk_history_download")
+        if inventory_ops:
+            from inventarios_ui import movement_view
+            movement_view(inventory_ops,workflow,user,"Marketing")
+        else:
+            wh=st.selectbox("Almacén",["Todos"]+locations,key="mk_history_wh")
+            rows=history_rows([r for r in stock.history(user) if wh=="Todos" or r["warehouse"]==wh])
+            display(rows)
+            download(rows,"movimientos_marketing","mk_history_download")
     elif tab=="Cargar Excel privado":
         import_view(stock,user)
     elif tab=="Catálogo único":
@@ -447,20 +451,20 @@ def inventory_summary(stock,user,catalog):
 
     st.divider()
     st.subheader("Almacén de productos")
-    st.caption("Existencias informadas por conteo de Almacén; no representan una consulta SAP en tiempo real. Actualiza los conteos después de movimientos y confirma el saldo antes del surtido.")
+    st.caption("Existencias informadas por conteos y transferencias registradas de Almacén; no representan una consulta SAP en tiempo real. Actualiza los conteos después de las salidas de solicitudes y confirma el saldo antes del surtido.")
     a,b,c=st.columns(3)
     known={(r["center"],r["warehouse"],r["code"],r["name"]) for r in products}
     active={(k[0],k[1],k[2],v["producto"]) for k,v in catalog.items()}
     a.metric("Piezas registradas",f"{sum(r['quantity'] for r in products):,}" if products else "Sin conteos")
-    b.metric("Partidas con conteo",f"{len(active & known):,} / {len(active):,}")
-    c.metric("Subalmacenes con conteo",len({(r["center"],r["warehouse"]) for r in products}))
+    b.metric("Partidas con registro",f"{len(active & known):,} / {len(active):,}")
+    c.metric("Subalmacenes con registro",len({(r["center"],r["warehouse"]) for r in products}))
     rows=[]
     for center,wh in sorted({k[:2] for k in catalog}|{(r["center"],r["warehouse"]) for r in products}):
         lots=[r for r in products if (r["center"],r["warehouse"])==(center,wh)]
         location_active={k for k in active if k[:2]==(center,wh)}
         rows.append({"Subalmacén":warehouse_name(PRODUCTS,center,wh),"Piezas registradas":sum(r["quantity"] for r in lots) if lots else None,
-                     "Partidas activas":len(location_active),"Partidas con conteo":len(location_active&known),
-                     "Último conteo":local_time(max(r["updated_at"] for r in lots)) if lots else "Sin conteos"})
+                     "Partidas activas":len(location_active),"Partidas con registro":len(location_active&known),
+                     "Último registro":local_time(max(r["updated_at"] for r in lots)) if lots else "Sin conteos"})
     display(rows)
     with st.expander("Consultar existencias de productos por SAP y lote"):
         rows=lot_rows(products)

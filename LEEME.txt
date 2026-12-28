@@ -1,60 +1,76 @@
 GESTIÓN Y TRAZABILIDAD DE INVENTARIOS DE MARKETING
-Actualización: solicitudes sin subalmacén, surtido por área, existencias y caducidades.
+Actualización: inventarios, transferencias, arqueos y usuarios (v8)
 
-INSTALACIÓN (sobre la aplicación existente)
-1. Descomprime el ZIP.
-2. Entra al repositorio privado solicitudes-producto-biofarma, rama main.
-3. Add file > Upload files. Sube juntos los siete archivos .py que contiene el ZIP;
-   acepta sustituir los archivos existentes, conservando exactamente sus nombres.
-   No subas el archivo ZIP ni archivos renombrados como app (1).py.
-4. Commit changes. Espera la actualización automática en Streamlit.
-5. Si no se actualiza, desde Manage app elige Reboot app y espera a que arranque.
+INSTALACIÓN
+1. Descarga y descomprime el ZIP.
+2. Abre tu repositorio privado solicitudes-producto-biofarma, rama main.
+3. Add file > Upload files. Sube juntos los doce archivos .py, conservando
+   exactamente sus nombres y sustituyendo los que ya existen.
+   No subas el ZIP, ni archivos renombrados como app (1).py.
+4. Commit changes. Espera a que se actualice Streamlit. Si no se actualiza,
+   Manage app > Reboot app.
+5. Inicia sesión con tu usuario actual. Para administrar usuarios utiliza
+   un perfil Administrador.
 
-No necesitas crear otro proyecto Supabase, editar Secrets ni volver a importar
-los catálogos e inventarios. El código amplía la base existente con dos tablas
-auxiliares (orígenes posibles y orígenes reales de las salidas), sin borrar folios
-ni saldos previos. El usuario PostgreSQL de la aplicación debe conservar sus
-permisos de creación de tablas en el esquema privado. Mantén el repositorio
-privado; no subas credenciales ni archivos con inventarios reales.
+No necesitas cambiar Secrets, el certificado, Supabase, ni importar otra vez
+catálogos o existencias. La aplicación crea cuatro tablas adicionales en el
+esquema privado: mk_transfers, mk_transfer_lines, app_users, app_user_events.
+Conserva las tablas, catálogos, folios, saldos y cuentas configuradas antes.
+El usuario PostgreSQL debe conservar permisos de creación de tablas.
+Conserva el repositorio privado. No subas credenciales ni inventarios reales.
 
-NUEVA SOLICITUD
-- Dos almacenes generales: Productos y Marketing. Sin selector de subalmacén.
-- Busca SAP real y nombre para productos, código promocional solo para
-  promocionales. Puedes agregar varias partidas de ambas áreas a un folio.
-- Un producto presente en distintas ubicaciones con igual SAP y descripción
-  aparece una sola vez. Si el mismo SAP tiene distintas descripciones, estas
-  permanecen diferenciadas para prevenir confusiones.
-- Las existencias solicitables de Marketing suman las ubicaciones habilitadas;
-  no quedan reservadas. Se validan nuevamente en la salida.
-- Al cambiar de versión, un borrador sin registrar puede requerir recaptura;
-  los folios registrados no cambian.
+INVENTARIOS Y MOVIMIENTOS
+- Resumen de existencias: conserva la consulta de ambos almacenes y semáforo.
+- Productos activos: SAP del catálogo vigente y registro de Marketing,
+  incluidos promocionales y artículos pendientes de vincular su SAP.
+- Almacenes activos: subalmacenes incluidos en el catálogo SAP y ubicaciones
+  de Marketing configuradas en Secrets. No se eliminan registros históricos.
+- Movimientos: entradas, salidas, arqueos, transferencias y salidas por
+  solicitud de productos visibles según los permisos de acceso existentes.
+  Filtros por fecha, tipo, búsqueda y Excel.
+- Transferencias: un folio por traslado (puede incluir varios lotes).
+  Selecciona origen y destino, artículos, cantidades y referencia.
+  Confirma traslado y recepción física. Se debita el origen y acredita el
+  destino en una sola transacción, conservando lote y caducidad. No genera
+  entradas/salidas independientes: la bitácora registra una única transferencia
+  por folio, con detalle de cada lote y saldos anteriores/posteriores.
+  No hay doble registro aunque se reintente la misma operación.
+  No se permiten traslados con saldo insuficiente, vencidos, destinos inactivos
+  ni cambios de SAP, lote o caducidad. Marketing puede transferir dentro
+  de sus almacenes; Almacén y Administrador pueden operar las dos áreas.
+  Para transferencias entre áreas, el producto debe tener SAP oficial y
+  presentación coincidente en los catálogos. Promocionales solo en Marketing.
+  Las transferencias son movimientos independientes de los pedidos.
+  No registres el mismo traslado adicionalmente como surtido o entrada.
+- Arqueos: conteo físico de un lote registrado. Captura el saldo físico
+  total (no la diferencia). Se guarda el saldo anterior, variación y saldo nuevo.
+  Para un lote nuevo de productos, usa Almacén de productos > Próximos a caducar
+  > Registrar / actualizar conteo. Para Marketing, usa Registrar entrada.
+- El catálogo activo no equivale a existencia disponible. Los saldos del
+  almacén de productos siguen basados en conteos y transferencias registradas;
+  no hay conexión SAP en vivo. Las salidas por solicitud de productos
+  se muestran en Movimientos pero no descuentan automáticamente los conteos.
+  Actualiza los conteos cuando corresponda. Las salidas de Marketing sí
+  descuentan el saldo registrado al surtir el pedido.
 
-SURTIR PEDIDOS
-- Elige almacén de productos o de Marketing; se muestran sus partidas pendientes.
-- Productos: el origen se asigna según el catálogo; si existe en varias
-  ubicaciones, el surtidor confirma el origen físico. Captura lote, caducidad
-  y cantidad de cada salida. Permite surtidos parciales desde distintos orígenes.
-- Marketing: selecciona el lote con saldo; la ubicación sale del lote, y al
-  guardar la salida se descuenta de su saldo.
-- Historial y Excel conservan SAP, código promocional (cuando corresponde),
-  folio, lote, caducidad, cantidades y origen real de las salidas.
+USUARIOS
+- Aparece en el menú exclusivamente con perfil Administrador.
+- Directorio: cuentas activas/inactivas, nombres, perfiles.
+- Agregar usuario: nombre, correo, perfil, contraseña temporal (mínimo 12
+  caracteres). Comparte la contraseña temporal por un canal privado.
+  El usuario debe cambiarla al ingresar por primera vez.
+- Editar / restablecer: permite cambiar nombre/perfil, habilitar/deshabilitar
+  y restablecer contraseña de cuentas creadas desde la aplicación.
+- Mi cuenta: permite cambiar su propia contraseña para cuentas nuevas.
+- Registro de acciones administrativas. Las contraseñas se guardan como
+  hashes PBKDF2 con sal, no como texto legible.
+- Los usuarios existentes en Secrets siguen funcionando y son protegidos:
+  no se editan ni desactivan desde la app. Esto evita perder el acceso original.
+  Si no cuentas con un perfil Administrador en Secrets, un administrador
+  autorizado debe configurarlo; no se crean credenciales administrativas
+  automáticamente.
 
-RESUMEN > EXISTENCIAS POR ALMACÉN
-- Vista independiente de Solicitudes y pedidos recientes.
-- Marketing: saldo por ubicación, artículo y lote.
-- Productos: últimos conteos registrados por lote en la aplicación,
-  cobertura de partidas activas y cantidades informadas. No es sincronización
-  en vivo con SAP ni se descuenta automáticamente del conteo al surtir.
-  Actualiza el conteo de Almacén después de movimientos, registrando el saldo
-  físico total desde Almacén de productos > Próximos a caducar >
-  Registrar / actualizar conteo de Almacén.
-- Próximos a caducar: semáforo, 30/60/90/180 días, vencidos separados,
-  búsqueda por ubicación y descarga Excel. Verifica liberación y saldo
-  con Almacén/Calidad antes de disponer de un producto.
-- Sin conteo no equivale a saldo cero.
-
-VERIFICACIÓN
-Pruebas locales: 25 pruebas de inventario/solicitudes y 10 de la versión base.
-Se verificaron registros mixtos, SAP original, surtido desde orígenes distintos,
-cantidades, idempotencia, permisos e historial/Excel. No se realizó una prueba
-contra la instancia Supabase/Streamlit del usuario ni se alteraron sus datos.
+PRUEBAS
+42 pruebas locales de regresión, transferencias y permisos. Verificada además
+la vista consolidada con datos ficticios. No se probó en el Streamlit/Supabase
+del usuario, no se accedió a producción ni se modificaron datos reales.

@@ -34,21 +34,24 @@ def authenticate(email,password,users):
     user=users.get(email.strip().lower())
     dummy="pbkdf2_sha256$600000$"+"0"*32+"$"+"0"*64
     valid=verify_password(password,user["password_hash"] if user else dummy)
-    if user and valid: return {k:v for k,v in user.items() if k!="password_hash"}
+    if user and valid: return {k:user[k] for k in ("email","name","role")}
     return None
+def auth_revision(user):
+    return user["password_hash"]+":"+user["session_version"] if user.get("session_version") else user["password_hash"]
 def require_login(st,users,db):
     session=st.session_state
     user=session.get("user")
     if user and (time.time()-session.get("last_activity",0)<3600) and user["email"] in users:
         current=users[user["email"]]
-        if (user["name"],user["role"],session.get("auth_version"))==(current["name"],current["role"],current["password_hash"]):
+        if (user["name"],user["role"],session.get("auth_version"))==(current["name"],current["role"],auth_revision(current)):
             session["last_activity"]=time.time()
             return user
     if user:
         for k in list(session): del session[k]
     st.title("Solicitudes de producto")
     st.caption("Marketing · Almacén | Acceso interno")
-    with st.form("login",clear_on_submit=False):
+    if "flash" in session:st.success(session.pop("flash"))
+    with st.form("login",clear_on_submit=True):
         email=st.text_input("Correo corporativo",max_chars=254)
         password=st.text_input("Contraseña",type="password",max_chars=256)
         submitted=st.form_submit_button("Ingresar",type="primary")
@@ -72,7 +75,7 @@ def require_login(st,users,db):
                     st.stop()
                 for k in list(session): del session[k]
                 session["user"]=person
-                session["auth_version"]=users[person["email"]]["password_hash"]
+                session["auth_version"]=auth_revision(users[person["email"]])
                 session["last_activity"]=time.time()
                 st.rerun()
             else:
