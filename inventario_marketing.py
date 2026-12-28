@@ -16,25 +16,25 @@ def item_label(k,catalog):
     return f"{k[2]} · {catalog[k]['producto']} · {warehouse_label(*k[:2])}"
 
 def registry_label(r):
-    code=Stock.internal_number(r["number"])
-    sap=f" · SAP {r['sap']}" if r["sap"] else ""
-    return f"{code} · {r['name']}{sap}"
+    promo=r.get("promo_number")
+    code=Stock.internal_number(promo) if promo is not None else (r["sap"] or "SAP pendiente")
+    return f"{code} · {r['name']}"
 
 def item_type(r):
     return "Promocional" if r.get("category",r["kind"]) in ("Promocional","Promocional con caducidad") else "Producto"
 
 def display_codes(r):
-    n=r.get("registry_number")
-    original=r["code"] if not r["code"].startswith("__MKT__") else ""
-    sap=r.get("registry_sap") or (r["code"] if r["kind"]=="Producto SAP" else "")
-    return {"Núm.":n,"Código interno":Stock.internal_number(n) if n else "",
+    promo=r.get("promo_number")
+    is_promo=item_type(r)=="Promocional"
+    original=r["code"] if is_promo and not r["code"].startswith("__MKT__") else ""
+    sap="" if is_promo else (r.get("registry_sap") or (r["code"] if r["kind"]=="Producto SAP" else ""))
+    return {"Núm. promocional":promo,"Código promocional":Stock.internal_number(promo) if promo is not None else "",
             "SAP":sap,"Código original":original}
 
 def lot_label(r):
     codes=display_codes(r)
-    code=codes["Código interno"] or codes["SAP"] or codes["Código original"]
-    sap=f" · SAP {codes['SAP']}" if codes["Código interno"] and codes["SAP"] else ""
-    return f"{code}{sap} · {r['name']} · {r['lot'] or 'Sin lote'} · {r['quantity']} pzas"
+    code=codes["Código promocional"] or codes["SAP"] or ("SAP pendiente" if item_type(r)=="Producto" else "Promocional sin clave")
+    return f"{code} · {r['name']} · {r['lot'] or 'Sin lote'} · {r['quantity']} pzas"
 
 def lot_rows(rows):
     result=[]
@@ -147,40 +147,73 @@ def import_view(stock,user):
         else:batch_operation(prefix,lambda op:stock.import_inventory(user,raw,selected,reference,op),
             lambda r:f"Carga guardada: {r['articulos_nuevos']} artículos nuevos, {r['saldos_iniciales']} saldos iniciales y {r['piezas']:,} piezas. {r['saldos_existentes_omitidos']} saldos existentes omitidos.")
 
-def catalog_view(stock,user):
+def official_options(catalog):
+    # One representative origin per exact code/description, never guess between presentations.
+    options={}
+    for k,v in sorted(catalog.items()):
+        options.setdefault((k[2],v["producto"]),k)
+    return {k:catalog[k] for k in options.values()}
+
+def catalog_view(stock,user,catalog):
     st.subheader("Catálogo único de productos y promocionales")
-    st.caption("Un consecutivo interno por artículo, independiente del SAP oficial. Los códigos MKT no se crean en SAP.")
+    st.caption("Los productos conservan su SAP oficial. Únicamente los promocionales reciben una clave MKT consecutiva.")
     rows=stock.registry(user)
-    st.metric("Artículos registrados",len(rows))
-    query=st.text_input("Buscar por nombre, código interno o SAP",key="mk_catalog_query").strip().casefold()
-    table=[{"Núm.":r["number"],"Código interno":Stock.internal_number(r["number"]),
-            "Código SAP":r["sap"],"Nombre":r["name"],"Tipo":r["item_type"],
-            "Requiere lote y caducidad":"Sí" if r["requires_expiry"] else "No",
-            "Código anterior":r["code"] if not r["code"].startswith("__MKT__") else ""}
-           for r in rows if query in " ".join((str(r["number"]),Stock.internal_number(r["number"]),r["sap"],r["name"],r["code"])).casefold()]
+    pending=[r for r in rows if r["item_type"]=="Producto" and not r["sap"]]
+    a,b=st.columns(2)
+    a.metric("Artículos registrados",len(rows));b.metric("Productos pendientes de SAP",len(pending))
+    mode=st.selectbox("Mostrar",["Con código confirmado","Todos (incluye pendientes)","Productos pendientes de SAP"],key="mk_catalog_filter_v6")
+    query=st.text_input("Buscar por nombre, SAP o código promocional",key="mk_catalog_query").strip().casefold()
+    def promo_code(r):
+        return Stock.internal_number(r["promo_number"]) if r["promo_number"] is not None else ""
+    table=[{"SAP":r["sap"] if r["item_type"]=="Producto" else "",
+            "Código promocional":promo_code(r),"Nombre":r["name"],"Tipo":r["item_type"],
+            "Lote / caducidad":"Sí" if r["requires_expiry"] else "No",
+            "Estado":"SAP pendiente" if r["item_type"]=="Producto" and not r["sap"] else "Confirmado"}
+           for r in rows if query in " ".join((promo_code(r),r["sap"],r["name"])).casefold()
+           and (mode=="Todos (incluye pendientes)" or ((mode=="Productos pendientes de SAP")== (r["item_type"]=="Producto" and not r["sap"])))]
     display(table)
     download(table,"catalogo_marketing","mk_catalog_download")
     if user["role"]!="Administrador":return
-    action=st.radio("Administrar catálogo",["Agregar artículo","Cargar lista de productos","Asignar SAP existente"],horizontal=True,key="mk_catalog_action")
+    if pending:
+        st.warning("Los nombres importados sin SAP no se habilitan para entradas, solicitudes ni surtido hasta vincular la clave oficial. Si ya registraste inventario de alguno, vincúlalo primero para conservar su historial y evitar duplicados.")
+    action=st.radio("Administrar catálogo",["Agregar artículo","Agregar productos SAP","Vincular SAP pendiente","Cargar lista de nombres"],horizontal=True,key="mk_catalog_action_v6")
     choices={r["number"]:r for r in rows}
+    official=official_options(catalog)
+    def sap_label(k):return f"{k[2]} · {official[k]['producto']}"
     if action=="Agregar artículo":
-        st.caption("El consecutivo se asigna automáticamente al guardar. No es necesario escribirlo.")
         item_type_value=st.selectbox("Tipo",["Producto","Promocional"],key="mk_new_type")
-        prefix="new_registry_"+item_type_value
+        prefix="new_registry_v6_"+item_type_value
         opid=operation_id(prefix)
         with st.form("mk_new_registry_"+opid):
-            name=st.text_input("Nombre del producto o promocional *",max_chars=300)
-            sap=st.text_input("Código SAP oficial (si existe)",max_chars=100)
-            requires=True if item_type_value=="Producto" else st.checkbox("El material requiere lote y fecha de caducidad")
-            confirmed=st.checkbox("Confirmo que el artículo no está duplicado y que el SAP indicado, si corresponde, está verificado.")
+            name=st.text_input("Nombre del artículo *",max_chars=300)
+            sap=st.text_input("Código SAP oficial *",max_chars=100) if item_type_value=="Producto" else ""
+            requires=True if item_type_value=="Producto" else st.checkbox("El material requiere lote y caducidad")
+            if item_type_value=="Promocional":st.caption("La clave del promocional se asigna automáticamente al guardar.")
+            confirmed=st.checkbox("Confirmo el nombre, la presentación y el SAP oficial si corresponde.")
             ok=st.form_submit_button("Guardar nuevo artículo",type="primary")
         if ok:
             if not confirmed:st.warning("Confirma la validación del artículo.")
             else:batch_operation(prefix,lambda op:stock.register_item(user,name,item_type_value,requires,sap,op),
-                lambda r:f"Artículo creado · Núm. {r['number']} · Código {r['code']}.")
-    elif action=="Cargar lista de productos":
-        st.info("Sube el inventario cronológico: se toma únicamente la columna Producto. No se cargan las cantidades, lotes, caducidades ni los almacenes históricos.")
-        file=st.file_uploader("Excel de lista de productos (.xlsx)",type=["xlsx"],key="mk_products_xlsx")
+                lambda r:f"Artículo creado · Código {r['code']}.")
+    elif action=="Agregar productos SAP":
+        if not official:
+            st.info("Primero carga el catálogo oficial en Almacén de productos.")
+            return
+        st.caption("Selecciona las claves SAP que quieres incorporar al inventario de Marketing. Se conservan los nombres y claves del catálogo oficial; no se cargan saldos. Vincula primero los productos pendientes con existencias.")
+        selected=st.multiselect("Productos del catálogo oficial",list(official),format_func=sap_label,placeholder="Buscar SAP o nombre",key="mk_official_add",max_selections=500)
+        if not selected:return
+        prefix="official_"+hashlib.sha256(repr(sorted(selected)).encode()).hexdigest()
+        opid=operation_id(prefix)
+        with st.form("mk_add_official_"+opid):
+            confirm=st.checkbox("Confirmo las presentaciones y que no estoy duplicando productos con inventario ya registrado.")
+            ok=st.form_submit_button("Incorporar productos seleccionados",type="primary")
+        if ok:
+            if not confirm:st.warning("Confirma la selección.")
+            else:batch_operation(prefix,lambda op:stock.add_sap_products(user,selected,op),
+                lambda r:f"Catálogo guardado: {r['nuevos']} nuevos, {r['vinculados']} vinculados, {r['existentes']} existentes y {r['conflictos']} por revisar.")
+    elif action=="Cargar lista de nombres":
+        st.info("El Excel cronológico solo contiene nombres, por lo que sus productos quedarán pendientes de SAP. Si ya cargaste esa lista, no necesitas repetirla.")
+        file=st.file_uploader("Excel cronológico (.xlsx)",type=["xlsx"],key="mk_products_xlsx")
         if file is None:return
         raw=file.getvalue()
         try:names=parse_products(raw)
@@ -188,25 +221,27 @@ def catalog_view(stock,user):
         existing={product_key(r["name"]) for r in rows}
         display([{"Producto":n,"Estado":"Revisar / ya registrado" if product_key(n) in existing else "Nuevo · SAP pendiente"} for n in names])
         digest=hashlib.sha256(raw).hexdigest()
-        selected=st.multiselect("Productos de la lista que deseas incorporar",names,default=names,key="mk_product_sel_"+digest)
+        selected=st.multiselect("Productos de la lista",names,default=names,key="mk_product_sel_"+digest)
         if not selected:return
         prefix="product_import_"+digest+"_"+hashlib.sha256(repr(sorted(selected)).encode()).hexdigest()
         opid=operation_id(prefix)
         with st.form("mk_products_import_"+opid):
-            confirm=st.checkbox("Revisé los nombres y presentaciones; no asignaré un SAP sin validarlo.")
-            ok=st.form_submit_button("Cargar catálogo privado de productos",type="primary")
+            confirm=st.checkbox("Revisé los nombres y presentaciones.")
+            ok=st.form_submit_button("Cargar lista privada",type="primary")
         if ok:
-            if not confirm:st.warning("Confirma que revisaste los nombres y presentaciones.")
+            if not confirm:st.warning("Confirma la revisión de los nombres.")
             else:batch_operation(prefix,lambda op:stock.import_products(user,raw,selected,op),
-                lambda r:f"Catálogo guardado: {r['nuevos']} nuevos · {r['existentes']} existentes · {r['conflictos']} coincidencias ambiguas, por revisar.")
+                lambda r:f"Catálogo guardado: {r['nuevos']} nuevos · {r['existentes']} existentes · {r['conflictos']} por revisar.")
     else:
-        pending={n:r for n,r in choices.items() if not r["sap"]}
-        if not pending:st.info("No hay artículos sin SAP asignado.");return
-        selected=st.selectbox("Artículo sin SAP",list(pending),format_func=lambda n:registry_label(pending[n]),index=None,key="mk_assign_sap")
+        pending={n:r for n,r in choices.items() if r["item_type"]=="Producto" and not r["sap"]}
+        if not pending:st.info("No hay productos pendientes de SAP.");return
+        selected=st.selectbox("Producto pendiente",list(pending),format_func=lambda n:pending[n]["name"],index=None,key="mk_assign_sap_v6")
         if selected is None:return
+        key=st.selectbox("SAP del catálogo oficial",[None]+list(official),format_func=lambda k:"Capturar un SAP verificado manualmente" if k is None else sap_label(k),key="mk_select_official_"+str(selected))
         with st.form("mk_assign_sap_"+str(selected)):
-            sap=st.text_input("Clave SAP oficial verificada",max_chars=100)
-            confirmation=st.checkbox("Confirmo que esta clave SAP corresponde exactamente al artículo y presentación.")
+            sap=key[2] if key is not None else st.text_input("Clave SAP oficial verificada",max_chars=100)
+            if key is not None:st.caption(sap_label(key))
+            confirmation=st.checkbox("Confirmo que el SAP corresponde exactamente al producto y su presentación.")
             ok=st.form_submit_button("Vincular SAP",type="primary")
         if ok:
             if not confirmation:st.warning("Confirma la clave SAP.")
@@ -214,7 +249,7 @@ def catalog_view(stock,user):
                 try:stock.assign_sap(user,selected,sap)
                 except BusinessError as exc:st.error(str(exc))
                 except Exception:st.error("No se pudo confirmar la asignación. Revisa el catálogo.")
-                else:refresh_message("SAP vinculado sin cambiar el consecutivo ni los movimientos anteriores.")
+                else:refresh_message("SAP vinculado sin cambiar las existencias ni las salidas anteriores.")
 
 def date_input(label,key):
     return st.date_input(label,value=None,min_value=date(1900,1,1),
@@ -245,7 +280,7 @@ def marketing_view(stock,user,catalog):
         include_zero=st.checkbox("Incluir lotes sin existencias",key="mk_zero")
         filtered=[r for r in lots if (location=="Todos" or r["warehouse"]==location)
             and (kind=="Todos" or item_type(r)==kind) and (include_zero or r["quantity"]>0)
-            and search in " ".join((r["code"],r["name"],r["lot"],display_codes(r)["Código interno"],display_codes(r)["SAP"])).casefold()]
+            and search in " ".join((r["code"],r["name"],r["lot"],display_codes(r)["Código promocional"],display_codes(r)["SAP"])).casefold()]
         rows=lot_rows(filtered)
         display(rows)
         download(rows,"existencias_marketing","mk_inventory_download")
@@ -260,18 +295,18 @@ def marketing_view(stock,user,catalog):
     elif tab=="Cargar Excel privado":
         import_view(stock,user)
     elif tab=="Catálogo único":
-        catalog_view(stock,user)
+        catalog_view(stock,user,catalog)
     elif tab=="Registrar entrada":
         if not stock.warehouses:return
         st.subheader("Recepción física de varios artículos")
         st.info("Selecciona productos y promocionales de la misma lista. Registra únicamente piezas físicamente recibidas en el almacén seleccionado. Si vienen de una solicitud surtida, captura su folio.")
         warehouse=st.selectbox("Almacén de destino",stock.warehouses,key="mk_receive_wh")
-        items_by_number={r["number"]:r for r in stock.registry(user)}
+        items_by_number={r["number"]:r for r in stock.registry(user) if r["promo_number"] is not None or r["sap"]}
         if not items_by_number:
             st.info("Solicita al administrador cargar la lista de productos y promocionales en el catálogo único.")
             return
         selected=st.multiselect("Productos y promocionales",list(items_by_number),
-            format_func=lambda n:registry_label(items_by_number[n]),placeholder="Buscar por nombre, código interno o SAP",
+            format_func=lambda n:registry_label(items_by_number[n]),placeholder="Buscar por nombre, SAP o código promocional",
             key="mk_entry_catalog_multi",max_selections=100)
         if not selected:return
         st.caption("Una partida por artículo y lote. Si hay más lotes del mismo producto, registra otra entrada.")
@@ -370,7 +405,7 @@ def expiry_view(stock,user,catalog,area_filter=None):
     def matches(r):
         days=days_by_id[r["id"]]
         if location and (r["area"],r["center"],r["warehouse"])!=location:return False
-        if search not in " ".join((r["code"],r["name"],r["lot"],display_codes(r)["Código interno"],display_codes(r)["SAP"])).casefold():return False
+        if search not in " ".join((r["code"],r["name"],r["lot"],display_codes(r)["Código promocional"],display_codes(r)["SAP"])).casefold():return False
         if horizon=="Vencidos / vencen hoy":return days<=0
         if horizon=="Todos los vigentes":return days>0
         return 0<days<=limits[horizon]

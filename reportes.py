@@ -36,7 +36,7 @@ def excel_report(db,user,requests):
         for row in s.iter_rows(min_row=2):
             for c in row: c.alignment=Alignment(vertical="center",wrap_text=True)
     sheet("Solicitudes",cols,header)
-    sheet("Partidas",["Folio","Centro","Almacén","SAP","Producto","Solicitadas","Surtidas","Pendientes","Estado","Almacén general","Código interno"],lines)
-    sheet("Salidas",["Folio","Centro","Almacén","SAP","Producto","Piezas","Lote","Caducidad","Fecha salida (MX)","Surtió","Observaciones","Almacén general","Código interno"],deliveries)
+    sheet("Partidas",["Folio","Centro","Almacén","SAP","Producto","Solicitadas","Surtidas","Pendientes","Estado","Almacén general","Código promocional"],lines)
+    sheet("Salidas",["Folio","Centro","Almacén","SAP","Producto","Piezas","Lote","Caducidad","Fecha salida (MX)","Surtió","Observaciones","Almacén general","Código promocional"],deliveries)
     sheet("Bitácora",["Folio","Fecha (MX)","Usuario","Acción","Detalle"],events)
     out=BytesIO();wb.save(out);return out.getvalue()

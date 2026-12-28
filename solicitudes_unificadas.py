@@ -54,7 +54,10 @@ class UnifiedRequests:
             key=(MARKETING,"",lot["warehouse"],str(number))
             if key not in options:
                 r=by_number[number]
-                options[key]={"name":r["name"],"code":Stock.internal_number(number),"sap":r["sap"],
+                if r["promo_number"] is None and not r["sap"]:continue
+                promo=Stock.internal_number(r["promo_number"]) if r["promo_number"] is not None else ""
+                sap=r["sap"] if not promo else ""
+                options[key]={"name":r["name"],"code":promo or sap,"sap":sap,"promo_code":promo,
                               "available":0,"registry_number":number}
             options[key]["available"]+=lot["quantity"]
         return options
@@ -113,13 +116,16 @@ class UnifiedRequests:
                     self.db.run(c,"INSERT INTO lines VALUES (?,?,?,?,?,?,?,?)",
                                 (line_id,draft_id,center,warehouse,code,p["producto"],qty,0))
                 else:
-                    r=self.db.run(c,"SELECT * FROM mk_registry WHERE number=?",(int(code),)).fetchone()
+                    r=self.db.run(c,"""SELECT g.*,p.number AS promo_number FROM mk_registry g
+                        LEFT JOIN mk_promo_codes p ON p.registry_number=g.number WHERE g.number=?""",(int(code),)).fetchone()
                     if r is None:raise BusinessError("Artículo de Marketing no encontrado.")
+                    if r["promo_number"] is None and not r["sap"]:
+                        raise BusinessError("Vincula el SAP oficial del producto antes de solicitarlo.")
                     if self._available(c,warehouse,r)<qty:
                         raise BusinessError(f"Existencia utilizable insuficiente en Marketing para {r['name']}. Revisa la cantidad.")
                     self.db.run(c,"INSERT INTO lines VALUES (?,?,?,?,?,?,?,?)",
                                 (line_id,draft_id,MARKETING_CENTER,warehouse,Stock.internal_number(r["number"]),r["name"],qty,0))
-                    self.db.run(c,"INSERT INTO mk_request_sources VALUES (?,?,?)",(line_id,r["number"],r["sap"]))
+                    self.db.run(c,"INSERT INTO mk_request_sources VALUES (?,?,?)",(line_id,r["number"],r["sap"] if r["promo_number"] is None else ""))
             self.db._event(c,draft_id,user,"Solicitud registrada",f"{len(validated)} partidas; {sum(validated.values())} piezas")
         return folio
     @staticmethod
@@ -129,16 +135,18 @@ class UnifiedRequests:
         r["area"]=MARKETING if is_marketing else PRODUCTS
         r["area_label"]=AREA_NAMES[r["area"]]
         r["center_label"]="" if is_marketing else r["centro"]
-        r["actual_sap"]=r.get("sap_at_request","") if is_marketing else r["sap"]
-        r["internal_code"]=r["sap"] if is_marketing else ""
-        r["article_code"]=r["internal_code"] or r["actual_sap"]
+        promo=r.get("promo_number")
+        r["actual_sap"]=(r.get("sap_at_request") or r.get("current_sap") or "") if is_marketing and promo is None else (r["sap"] if not is_marketing else "")
+        r["internal_code"]=Stock.internal_number(promo) if is_marketing and promo is not None else ""
+        r["article_code"]=r["internal_code"] or r["actual_sap"] or "SAP pendiente"
         return r
     def details(self,user,rid):
         role(user,*ROLES)
         where="r.id=?";args=[rid]
         if user["role"]=="Marketing":where+=" AND r.requester=?";args.append(user["email"])
-        return [self._decorate(x) for x in self.db.read("""SELECT l.*,m.registry_number,m.sap_at_request
+        return [self._decorate(x) for x in self.db.read("""SELECT l.*,m.registry_number,m.sap_at_request,g.sap AS current_sap,p.number AS promo_number
             FROM lines l JOIN requests r ON l.request_id=r.id LEFT JOIN mk_request_sources m ON m.line_id=l.id
+            LEFT JOIN mk_registry g ON g.number=m.registry_number LEFT JOIN mk_promo_codes p ON p.registry_number=g.number
             WHERE """+where+" ORDER BY l.almacen,l.producto",args)]
     def deliveries(self,user,rid=None):
         role(user,*ROLES)
@@ -146,13 +154,14 @@ class UnifiedRequests:
         if user["role"]=="Marketing":cond.append("r.requester=?");args.append(user["email"])
         if rid:cond.append("r.id=?");args.append(rid)
         return [self._decorate(x) for x in self.db.read("""SELECT r.folio,r.reason,r.detail,r.requester_name,l.centro,l.almacen,l.sap,l.producto,
-                     m.registry_number,m.sap_at_request,d.qty,d.lot,d.expiry,d.created_at,d.actor_name,d.note
+                     m.registry_number,m.sap_at_request,g.sap AS current_sap,p.number AS promo_number,d.qty,d.lot,d.expiry,d.created_at,d.actor_name,d.note
                      FROM deliveries d JOIN lines l ON l.id=d.line_id JOIN requests r ON r.id=l.request_id
-                     LEFT JOIN mk_request_sources m ON m.line_id=l.id"""
+                     LEFT JOIN mk_request_sources m ON m.line_id=l.id
+                     LEFT JOIN mk_registry g ON g.number=m.registry_number LEFT JOIN mk_promo_codes p ON p.registry_number=g.number"""
                      +(" WHERE "+" AND ".join(cond) if cond else "")+" ORDER BY d.created_at DESC",args)]
     def eligible_lots(self,user,line):
         role(user,"Almacén","Administrador")
-        if line.get("area")!=MARKETING:return []
+        if line.get("area")!=MARKETING or not (line.get("actual_sap") or line.get("internal_code")):return []
         return sorted([r for r in self.stock.lots(user,MARKETING)
             if r["warehouse"]==line["almacen"] and r["registry_number"]==line["registry_number"] and valid_marketing_lot(r)],
             key=lambda r:(r["expiry"] or "9999-12-31",r["lot"]))
@@ -179,8 +188,11 @@ class UnifiedRequests:
                 return order["status"]
             if order["status"] not in ("Pendiente","Parcial"):
                 raise BusinessError("La solicitud ya está cerrada.")
-            reg=self.db.run(c,"SELECT kind,code,name FROM mk_registry WHERE number=?",(line["registry_number"],)).fetchone()
+            reg=self.db.run(c,"""SELECT g.kind,g.code,g.name,g.sap,p.number AS promo_number FROM mk_registry g
+                LEFT JOIN mk_promo_codes p ON p.registry_number=g.number WHERE g.number=?""",(line["registry_number"],)).fetchone()
             if reg is None:raise BusinessError("Artículo no disponible.")
+            if reg["promo_number"] is None and not reg["sap"]:
+                raise BusinessError("Vincula el SAP oficial del producto antes de surtirlo.")
             row=self.db.run(c,"""SELECT * FROM mk_lots WHERE id=? AND area='Marketing' AND warehouse=? AND kind=? AND code=? AND name=?"""
                 +(" FOR UPDATE" if self.db.pg else ""),(stock_lot_id,line["almacen"],reg["kind"],reg["code"],reg["name"])).fetchone()
             if row is None:raise BusinessError("El lote no pertenece al artículo o subalmacén solicitado.")
@@ -198,5 +210,5 @@ class UnifiedRequests:
             rem=self.db.run(c,"SELECT SUM(qty-delivered) AS remaining FROM lines WHERE request_id=?",(order["id"],)).fetchone()["remaining"]
             status="Surtida" if rem==0 else "Parcial"
             self.db.run(c,"UPDATE requests SET status=? WHERE id=?",(status,order["id"]))
-            self.db._event(c,order["id"],user,"Salida registrada",f"{line['sap']} / Marketing / {line['almacen']}: {qty} pzas; lote {row['lot'] or 'No aplica'}; caducidad {row['expiry'] or 'No aplica'}; {status}")
+            self.db._event(c,order["id"],user,"Salida registrada",f"{Stock.internal_number(reg['promo_number']) if reg['promo_number'] is not None else reg['sap']} / Marketing / {line['almacen']}: {qty} pzas; lote {row['lot'] or 'No aplica'}; caducidad {row['expiry'] or 'No aplica'}; {status}")
             return status

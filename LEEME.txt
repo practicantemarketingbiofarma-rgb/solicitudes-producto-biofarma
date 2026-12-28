@@ -1,53 +1,39 @@
 GESTIÓN Y TRAZABILIDAD DE INVENTARIOS DE MARKETING
-Actualización: flujo único de solicitudes y dos almacenes generales.
+Corrección: SAP oficial exclusivo de productos; consecutivo de promocionales.
 
-1. INSTALACIÓN
-   - Realiza copia de seguridad del repositorio y la base de datos privada.
-   - Descomprime este ZIP. En la carpeta principal del repositorio, reemplaza
-     los archivos Python existentes por los de esta versión y agrega
-     solicitudes_unificadas.py. Usa los nombres exactos (sin sufijos como
-     app (1).py). Confirma el commit con todos los archivos juntos.
-   - Conserva auth.py, catalogo.py, requirements.txt, certificado, usuarios y
-     Secrets. No modifiques contraseñas. Los subalmacenes de Marketing
-     siguen configurados en marketing_warehouses; los de productos provienen
-     del catálogo SAP cargado.
-   - Se crea una tabla adicional que vincula partidas de solicitudes con el
-     catálogo de Marketing. No se borran existencias, folios ni movimientos.
+INSTALAR
+- Haz copia de seguridad del repositorio y base privada.
+- Reemplaza juntos app.py, stock.py, inventario_marketing.py,
+  solicitudes_unificadas.py y reportes.py. Conserva db.py,
+  carga_marketing.py y los demás archivos/Secrets de la versión anterior.
+- No subas los XLSX ni las credenciales a GitHub. No necesitas cargar
+  nuevamente el catálogo SAP ni los inventarios ya registrados.
 
-2. MENÚ GENERAL
-   - Resumen, Nueva solicitud, Surtir pedidos, Historial y reportes.
-   - Almacén de productos: catálogo SAP por centro y subalmacén, caducidades,
-     carga privada del catálogo (administrador).
-   - Almacén de Marketing: existencias por subalmacén, catálogo único,
-     caducidades, entradas, bitácora y carga privada (según perfil).
+CAMBIOS
+- Nueva solicitud, inventario, surtido, historial y reportes distinguen
+  SAP (productos) y Código promocional (materiales). Se conservan las
+  claves oficiales, incluidos ceros iniciales, y las claves promocionales
+  anteriores. Los códigos promocionales nuevos se generan consecutivos
+  a partir de la última clave promocional, no de los productos.
+- Los artículos viejos sin SAP siguen en la base y en la vista de
+  pendientes, pero no se permiten nuevas recepciones, solicitudes o
+  surtidos de ellos hasta vincular una clave oficial.
+- Catálogo único > Vincular SAP pendiente permite elegir el producto
+  correcto del catálogo oficial o capturar una clave verificada.
+  Vincula PRIORITARIAMENTE cualquier producto pendiente con existencias.
+- Catálogo único > Agregar productos SAP permite seleccionar varios de
+  los productos maestros ya cargados en Almacén de productos. Conserva
+  nombre y clave, no importa saldos ni modifica el catálogo de origen.
+  No se vinculan automáticamente nombres parecidos. Si el código ya
+  existe se omite; si hay conflicto exacto de nombre queda para revisión.
+- Catálogo único > Agregar artículo exige SAP oficial para productos;
+  a los promocionales se les asigna su código automático.
+- Se retiran del borrador las partidas obsoletas del catálogo anterior
+  (incluidas las de prueba). Se añadió Vaciar borrador. Los folios
+  registrados no se eliminan.
 
-3. NUEVA SOLICITUD
-   - Elige almacén general y subalmacén; selecciona varios artículos y sus
-     cantidades. Agrega al pedido, cambia de almacén si necesitas otras
-     partidas, y registra un único folio.
-   - Marketing muestra solo artículos con existencia utilizable registrada.
-     Crear una solicitud NO reserva existencias. El saldo se verifica al
-     registrar y se vuelve a validar al surtir.
-   - El almacén de productos conserva su catálogo, captura manual de lote y
-     caducidad y flujo original. Sus conteos informados no son un saldo SAP
-     automático y no se descuentan automáticamente.
-   - En Surtir pedidos, selecciona almacén y subalmacén. Para Marketing,
-     selecciona un lote registrado (o artículo sin lote/caducidad), cantidad
-     y confirma la entrega. El inventario se descuenta y se genera el
-     registro de salida en una sola transacción. No se duplica el descuento.
-     Las salidas directas de Marketing se sustituyen por el flujo de folio.
-   - Solo Almacén y Administrador pueden surtir. Marketing puede solicitar
-     y consultar sus folios. Las entradas de Marketing siguen siendo
-     recepciones físicas independientes, referenciadas al folio si aplica.
-   - Los productos vencidos o que vencen hoy no pueden surtirse. Valida
-     liberación y condiciones con Calidad/Almacén.
-
-4. VERIFICACIÓN
-   - Prueba con usuarios y materiales ficticios: un folio con productos
-     de origen y artículos de Marketing, surtido parcial y total, historial,
-     saldo de Marketing y descarga Excel con almacén general y código interno.
-   - 29 pruebas locales de backend con SQLite exitosas, incluidas las
-     originales. Se verificó concurrencia, prevención de doble descuento,
-     permisos, conservación de folios y el reporte. Pendiente prueba
-     del despliegue real de Streamlit y Supabase.
-   - El paquete no contiene archivos de inventario reales ni credenciales.
+VALIDACIÓN
+- Se comprobaron 32 pruebas locales de backend SQLite y una migración de
+  la versión anterior con folio, saldo y código promocional conservados.
+- Pendiente validar en el despliegue real de Streamlit/Supabase.
+- No se modifica el catálogo SAP de origen ni se crean claves en SAP.

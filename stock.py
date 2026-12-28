@@ -42,6 +42,13 @@ SCHEMA = (
         sap TEXT NOT NULL, created_at TEXT NOT NULL, actor TEXT NOT NULL,
         UNIQUE(kind,code,name)
     )""",
+    """CREATE TABLE IF NOT EXISTS mk_promo_codes (
+        registry_number INTEGER PRIMARY KEY REFERENCES mk_registry(number),
+        number INTEGER UNIQUE NOT NULL CHECK(number>0)
+    )""",
+    """CREATE TABLE IF NOT EXISTS mk_promo_sequence (
+        id INTEGER PRIMARY KEY CHECK(id=1), last_number INTEGER NOT NULL
+    )""",
     "CREATE INDEX IF NOT EXISTS mk_registry_name_idx ON mk_registry(name_key)",
     "CREATE INDEX IF NOT EXISTS mk_registry_sap_idx ON mk_registry(sap)",
     "CREATE INDEX IF NOT EXISTS mk_movements_lot_idx ON mk_movements(lot_id)",
@@ -95,14 +102,36 @@ class Stock:
              LEFT JOIN mk_registry g ON g.kind='Producto SAP' AND g.code=l.code AND g.name=l.name
              WHERE l.area='Marketing' AND l.kind='Producto SAP' AND g.number IS NULL ORDER BY l.code,l.name""").fetchall():
             self._append_registry(c,"Producto SAP",r["code"],r["name"],r["code"],"migracion")
+        self._sync_promo_codes(c)
+    def _sync_promo_codes(self,c):
+        state=self.db.run(c,"SELECT last_number FROM mk_promo_sequence WHERE id=1").fetchone()
+        rows=self.db.run(c,"""SELECT g.number FROM mk_registry g
+            LEFT JOIN mk_material_controls t ON g.kind='Promocional' AND t.code=g.code
+            LEFT JOIN mk_promo_codes p ON p.registry_number=g.number
+            WHERE g.kind='Promocional' AND COALESCE(t.category,'Promocional') IN ('Promocional','Promocional con caducidad')
+            AND p.registry_number IS NULL ORDER BY g.number""").fetchall()
+        if state is None:
+            # Preserve promotional labels already used by the previous release.
+            last=0
+            for r in rows:
+                self.db.run(c,"INSERT INTO mk_promo_codes VALUES (?,?)",(r["number"],r["number"]))
+                last=max(last,r["number"])
+            self.db.run(c,"INSERT INTO mk_promo_sequence VALUES (1,?)",(last,))
+        else:
+            last=state["last_number"]
+            for r in rows:
+                last+=1
+                self.db.run(c,"INSERT INTO mk_promo_codes VALUES (?,?)",(r["number"],last))
+            self.db.run(c,"UPDATE mk_promo_sequence SET last_number=? WHERE id=1",(last,))
     def registry(self,user):
         role(user,*ROLES)
         return self.db.read("""SELECT g.*, CASE WHEN g.kind='Producto SAP' THEN 'Producto'
             WHEN COALESCE(t.category,'Promocional') IN ('Promocional','Promocional con caducidad') THEN 'Promocional'
             ELSE 'Producto' END AS item_type,
             CASE WHEN g.kind='Producto SAP' OR COALESCE(t.category,'Promocional')<>'Promocional'
-            THEN 1 ELSE 0 END AS requires_expiry
+            THEN 1 ELSE 0 END AS requires_expiry,p.number AS promo_number
             FROM mk_registry g LEFT JOIN mk_material_controls t ON g.kind='Promocional' AND t.code=g.code
+            LEFT JOIN mk_promo_codes p ON p.registry_number=g.number
             ORDER BY g.number""")
     @staticmethod
     def internal_number(n):
@@ -110,14 +139,14 @@ class Stock:
     @staticmethod
     def _sap(sap):
         import re
-        sap=clean(sap,"código SAP",100,False).upper()
-        if sap and not re.fullmatch(r"[A-Z0-9._/-]+",sap):
+        sap=clean(sap,"código SAP",100,False)
+        if sap and not re.fullmatch(r"[A-Za-z0-9._/-]+",sap):
             raise BusinessError("El SAP debe ser una clave verificada, sin espacios.")
         return sap
     def _sap_available(self,c,sap,except_number=None):
         if not sap:return
         r=self.db.run(c,"SELECT number FROM mk_registry WHERE UPPER(sap)=? AND number<>?",
-                      (sap,except_number or -1)).fetchone()
+                      (sap.upper(),except_number or -1)).fetchone()
         if r is not None:raise BusinessError("Ese código SAP ya está asignado a otro artículo.")
     def _new_item(self,c,user,name,item_type,requires_expiry,sap):
         name=clean(name,"nombre del artículo",300)
@@ -137,10 +166,14 @@ class Stock:
     def register_item(self,user,name,item_type,requires_expiry,sap,operation):
         role(user,"Administrador")
         sap=self._sap(sap)
+        if item_type=="Producto" and not sap:raise BusinessError("Los productos deben tener su código SAP oficial.")
+        if item_type=="Promocional" and sap:raise BusinessError("Los promocionales reciben su código propio automáticamente.")
         def apply(c):
             self._registry_lock(c);self._sync_registry(c)
             n=self._new_item(c,user,name,item_type,requires_expiry,sap)
-            return {"number":n,"code":self.internal_number(n)}
+            self._sync_promo_codes(c)
+            row=self.db.run(c,"SELECT number FROM mk_promo_codes WHERE registry_number=?",(n,)).fetchone()
+            return {"number":n,"code":self.internal_number(row["number"]) if row else sap}
         return self._batch(user,operation,"Alta de artículo",[name,item_type,requires_expiry,sap],apply)
     def assign_sap(self,user,number,sap):
         role(user,"Administrador")
@@ -148,11 +181,42 @@ class Stock:
         if not sap:raise BusinessError("Captura un código SAP verificado.")
         with self.db.tx(True) as c:
             self._registry_lock(c)
-            r=self.db.run(c,"SELECT sap FROM mk_registry WHERE number=?",(number,)).fetchone()
+            r=self.db.run(c,"""SELECT g.sap,p.number AS promo_number FROM mk_registry g
+                LEFT JOIN mk_promo_codes p ON p.registry_number=g.number WHERE g.number=?""",(number,)).fetchone()
             if r is None:raise BusinessError("Artículo no encontrado.")
+            if r["promo_number"] is not None:raise BusinessError("Esta clave corresponde a un promocional, no a un producto SAP.")
             if r["sap"] and r["sap"]!=sap:raise BusinessError("El artículo ya tiene un SAP asignado. Contacta al administrador de datos para corregirlo.")
             self._sap_available(c,sap,number)
             self.db.run(c,"UPDATE mk_registry SET sap=? WHERE number=?",(sap,number))
+    def add_sap_products(self,user,keys,operation):
+        role(user,"Administrador")
+        if not keys or len(keys)>500:raise BusinessError("Selecciona de 1 a 500 productos del catálogo SAP.")
+        keys=[tuple(k) for k in keys]
+        if any(len(k)!=3 or any(not isinstance(x,str) for x in k) for k in keys):
+            raise BusinessError("Selección SAP inválida.")
+        def apply(c):
+            self._registry_lock(c);self._sync_registry(c)
+            if self.db.pg:self.db.run(c,"SELECT pg_advisory_xact_lock_shared(719042823)")
+            added=linked=existing=conflicts=0
+            selections=[self._source_item(c,k) for k in keys]
+            if len({r["sap"].upper() for r in selections})!=len(selections):
+                raise BusinessError("Selecciona solo una descripción por código SAP.")
+            for r in selections:
+                sap=self._sap(r["sap"])
+                if self.db.run(c,"SELECT number FROM mk_registry WHERE UPPER(sap)=?",(sap.upper(),)).fetchone():
+                    existing+=1;continue
+                rows=self.db.run(c,"""SELECT g.number,g.sap,p.number AS promo_number FROM mk_registry g
+                    LEFT JOIN mk_promo_codes p ON p.registry_number=g.number WHERE g.name_key=?""",(product_key(r["producto"]),)).fetchall()
+                if rows:
+                    if len(rows)==1 and rows[0]["promo_number"] is None and not rows[0]["sap"]:
+                        self.db.run(c,"UPDATE mk_registry SET sap=? WHERE number=?",(sap,rows[0]["number"]))
+                        linked+=1
+                    else:conflicts+=1
+                    continue
+                self._new_item(c,user,r["producto"],"Producto",True,sap)
+                added+=1
+            return {"nuevos":added,"vinculados":linked,"existentes":existing,"conflictos":conflicts}
+        return self._batch(user,operation,"Incorporar catálogo SAP",keys,apply)
     def import_products(self,user,raw,selected,operation):
         from carga_marketing import parse_products
         role(user,"Administrador")
@@ -182,8 +246,11 @@ class Stock:
             raise BusinessError("Selecciona entre 1 y 100 artículos distintos por entrada.")
         def apply(c):
             for i,(n,lot,expiry,qty) in enumerate(items):
-                r=self.db.run(c,"SELECT * FROM mk_registry WHERE number=?",(n,)).fetchone()
+                r=self.db.run(c,"""SELECT g.*,p.number AS promo_number FROM mk_registry g
+                    LEFT JOIN mk_promo_codes p ON p.registry_number=g.number WHERE g.number=?""",(n,)).fetchone()
                 if r is None:raise BusinessError("El artículo ya no está disponible.")
+                if r["promo_number"] is None and not r["sap"]:
+                    raise BusinessError("Vincula el SAP oficial del producto antes de registrar existencias.")
                 line=self._line_id(operation,i)
                 if r["kind"]=="Promocional":
                     self._receive(c,user,warehouse,"Promocional",r["code"],lot,expiry,qty,reference,note,line)
@@ -213,18 +280,22 @@ class Stock:
         role(user,*ROLES)
         sql="""SELECT l.*,CASE WHEN l.kind='Producto SAP' THEN 'Producto SAP'
                 ELSE COALESCE(t.category,'Promocional') END AS category,
-                g.number AS registry_number, COALESCE(g.sap,CASE WHEN l.kind='Producto SAP' THEN l.code ELSE '' END) AS registry_sap
+                g.number AS registry_number, COALESCE(g.sap,CASE WHEN l.kind='Producto SAP' THEN l.code ELSE '' END) AS registry_sap,
+                p.number AS promo_number
                 FROM mk_lots l LEFT JOIN mk_material_controls t ON l.kind='Promocional' AND t.code=l.code
-                LEFT JOIN mk_registry g ON l.area='Marketing' AND g.kind=l.kind AND g.code=l.code AND g.name=l.name"""
+                LEFT JOIN mk_registry g ON l.area='Marketing' AND g.kind=l.kind AND g.code=l.code AND g.name=l.name
+                LEFT JOIN mk_promo_codes p ON p.registry_number=g.number"""
         return self.db.read(sql+(" WHERE l.area=?" if area else "")+" ORDER BY l.warehouse,l.name,l.lot", (area,) if area else ())
     def history(self,user,area="Marketing"):
         role(user,*ROLES)
         return self.db.read("""SELECT m.*,l.warehouse,l.center,l.code,l.name,l.kind,l.lot,l.expiry,
              CASE WHEN l.kind='Producto SAP' THEN 'Producto SAP' ELSE COALESCE(t.category,'Promocional') END AS category,
-             g.number AS registry_number, COALESCE(g.sap,CASE WHEN l.kind='Producto SAP' THEN l.code ELSE '' END) AS registry_sap
+             g.number AS registry_number, COALESCE(g.sap,CASE WHEN l.kind='Producto SAP' THEN l.code ELSE '' END) AS registry_sap,
+                p.number AS promo_number
              FROM mk_movements m JOIN mk_lots l ON m.lot_id=l.id
              LEFT JOIN mk_material_controls t ON l.kind='Promocional' AND t.code=l.code
              LEFT JOIN mk_registry g ON l.area='Marketing' AND g.kind=l.kind AND g.code=l.code AND g.name=l.name
+             LEFT JOIN mk_promo_codes p ON p.registry_number=g.number
              WHERE l.area=? ORDER BY m.created_at DESC,m.id DESC""",(area,))
     def _source_item(self,c,key):
         if not isinstance(key,(tuple,list)) or len(key)!=3: raise BusinessError("Selecciona un producto SAP.")

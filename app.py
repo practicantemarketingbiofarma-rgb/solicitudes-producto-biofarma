@@ -204,7 +204,7 @@ def request_table(rows):
     {"folio":"Folio","created_at":"Registro","requester_name":"Solicitante","reason":"Objetivo","detail":"Actividad","needed_date":"Requerida","priority":"Prioridad","status":"Estado","requested":"Solicitadas","supplied":"Surtidas","pending":"Pendientes"})
 def line_table(rows,cancelled=False):
     show_table([{**r,"pending":0 if cancelled else r["qty"]-r["delivered"]} for r in rows],
-      {"area_label":"Almacén general","almacen":"Subalmacén","center_label":"Centro","actual_sap":"SAP","internal_code":"Código interno","producto":"Artículo","qty":"Solicitadas","delivered":"Surtidas","pending":"Pendientes"})
+      {"area_label":"Almacén general","almacen":"Subalmacén","center_label":"Centro","actual_sap":"SAP","internal_code":"Código promocional","producto":"Artículo","qty":"Solicitadas","delivered":"Surtidas","pending":"Pendientes"})
 def detail_view(r):
     st.subheader(r["folio"])
     st.write(f"{STATUS_COLORS[r['status']]} **{r['status']}**")
@@ -217,7 +217,7 @@ def detail_view(r):
     lines=workflow.details(user,r["id"]);line_table(lines,r["status"]=="Cancelada")
     with st.expander("Salidas registradas",expanded=True):
         show_table([{**d,"created_at":local_time(d["created_at"])} for d in workflow.deliveries(user,r["id"])],
-          {"area_label":"Almacén general","almacen":"Subalmacén","actual_sap":"SAP","internal_code":"Código interno","producto":"Artículo","qty":"Piezas","lot":"Lote","expiry":"Caducidad","created_at":"Fecha salida","actor_name":"Surtió","note":"Observaciones"})
+          {"area_label":"Almacén general","almacen":"Subalmacén","actual_sap":"SAP","internal_code":"Código promocional","producto":"Artículo","qty":"Piezas","lot":"Lote","expiry":"Caducidad","created_at":"Fecha salida","actor_name":"Surtió","note":"Observaciones"})
     with st.expander("Bitácora"):
         show_table([{**e,"created_at":local_time(e["created_at"])} for e in workflow.events(user,r["id"])],
            {"created_at":"Fecha","actor_name":"Usuario","action":"Acción","detail":"Detalle"})
@@ -259,24 +259,29 @@ elif section=="Nueva solicitud":
         ss.pop("draft_id",None)
     draft=ss["draft_id_v5"]
     items=ss["draft_items_v5"]
-    all_options={(PRODUCTS,*k):{"name":v["producto"],"code":k[2],"sap":k[2],"available":None} for k,v in CATALOG.items()}
+    all_options={(PRODUCTS,*k):{"name":v["producto"],"code":k[2],"sap":k[2],"promo_code":"","available":None} for k,v in CATALOG.items()}
     try:all_options.update(workflow.marketing_options(user))
     except Exception:
         st.error("No se pudo consultar el saldo de Marketing. Revisa la conexión.")
         st.stop()
+    obsolete=[k for k in items if k[0]==PRODUCTS and k not in all_options]
+    if obsolete:
+        for k in obsolete:del items[k]
+        st.warning("Se retiraron del borrador partidas del catálogo anterior que ya no existen (incluidas las de prueba). Los folios históricos se conservan.")
     registry={str(r["number"]):r for r in stock.registry(user)}
     def meta(key):
         r=all_options.get(key)
         if r:return r
         if key[0]==MARKETING and key[3] in registry:
             item=registry[key[3]]
-            return {"name":item["name"],"code":Stock.internal_number(item["number"]),"sap":item["sap"],"available":0}
-        return {"name":"Artículo no disponible","code":key[3],"sap":"","available":None}
+            promo=Stock.internal_number(item["promo_number"]) if item["promo_number"] is not None else ""
+            return {"name":item["name"],"code":promo or item["sap"] or "SAP pendiente","sap":item["sap"] if not promo else "",
+                    "promo_code":promo,"available":0}
+        return {"name":"Artículo no disponible","code":key[3],"sap":"","promo_code":"","available":None}
     def option_label(key):
         r=meta(key)
         label=f"{r['code']} · {r['name']}"
         if key[0]==MARKETING:
-            if r["sap"]:label+=f" · SAP {r['sap']}"
             label+=f" · {r['available'] or 0:,} pzas"
         return label
     with st.container(border=True):
@@ -317,7 +322,7 @@ elif section=="Nueva solicitud":
             rows=[]
             for k,n in items.items():
                 r=meta(k)
-                rows.append({"Almacén general":AREA_NAMES[k[0]],"Subalmacén":warehouse_name(k[0],k[1],k[2]),"Código interno / SAP":r["code"],
+                rows.append({"Almacén general":AREA_NAMES[k[0]],"Subalmacén":warehouse_name(k[0],k[1],k[2]),"SAP":r["sap"],"Código promocional":r.get("promo_code",""),
                     "Artículo":r["name"],"Piezas":n,"Saldo registrado":str(r["available"]) if k[0]==MARKETING else "No integrado"})
             show_table(rows)
             invalid=[k for k,n in items.items() if k not in all_options or (k[0]==MARKETING and n>all_options[k]["available"])]
@@ -325,6 +330,8 @@ elif section=="Nueva solicitud":
             remove=st.selectbox("Quitar una partida",list(items),format_func=lambda k:f"{AREA_NAMES[k[0]]} · {k[2]} · {meta(k)['name']}",index=None,key="remove_v5")
             if st.button("Quitar seleccionado",disabled=remove is None):
                 del items[remove];st.rerun()
+            if st.button("Vaciar borrador",key="clear_order_v6"):
+                items.clear();ss["draft_id_v5"]=ident();st.rerun()
             st.caption(f"{len(items)} partidas · {sum(items.values()):,} piezas")
         else:st.info("Agrega uno o más artículos al pedido.")
     with st.container(border=True):
