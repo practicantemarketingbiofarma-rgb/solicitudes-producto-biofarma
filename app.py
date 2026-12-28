@@ -9,7 +9,7 @@ from auth import require_login, get_users
 from catalogo import parse_catalog, conflicting_names
 from reportes import local_time, excel_report
 
-st.set_page_config(page_title="Gestión y Trazabilidad de Inventarios de Marketing",page_icon="📦",layout="wide")
+st.sidebar.title("Gestión y Trazabilidad de Inventarios de Marketing",page_icon="📦",layout="wide")
 class SetupError(ValueError):
     def __init__(self, code):
         super().__init__(code)
