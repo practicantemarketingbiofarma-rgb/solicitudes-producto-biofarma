@@ -1,30 +1,56 @@
-ACTUALIZACIÓN — SOLICITUDES DE PRODUCTO
-1. Haz una copia de seguridad del repositorio y de la base de datos de pruebas.
-2. En el repositorio de solicitudes, sustituye app.py y agrega stock.py e
-   inventario_marketing.py en el mismo directorio. Confirma el commit.
-   No sustituyas db.py, auth.py, catalogo.py, reportes.py, requirements.txt
-   ni el certificado. No cambies las contraseñas.
-3. En Secrets de la app de solicitudes, añade una clave de nivel raíz:
-   marketing_warehouses = ["Almacén de prueba A", "Almacén de prueba B"]
-   Sustituye las etiquetas ficticias por tus ubicaciones autorizadas.
-   Colócala antes de cualquier bloque [[users]] o tabla TOML.
-   Guarda los cambios en Streamlit; no agregues Secrets a GitHub.
-4. Abre los dos nuevos módulos con el usuario de pruebas. Se crean tablas
-   adicionales en el esquema privado cuando se accede al módulo. No se
-   eliminan ni modifican las tablas de solicitudes o el catálogo.
-5. Prueba una entrada y salida de un promocional con código interno; prueba
-   un producto SAP con lote y caducidad. Para almacenes de origen, usa el
-   rol Almacén o Administrador en Próximos a caducar y registra un conteo.
-6. Las existencias de almacenes de origen son conteos manuales, no saldos
-   de SAP en tiempo real. Actualízalas cuando cambien. Las entradas de
-   Marketing se registran solo al confirmar recepción física; las salidas
-   de solicitudes no se convierten automáticamente en entradas ni modifican
-   los conteos informados. No hay reservas automáticas.
-7. Semáforo: rojo vencidos/vence hoy (no apto para salida a Marketing);
-   naranja 1–30 días; amarillo 31–90; verde más de 90. Los materiales sin
-   caducidad se registran sin una fecha ficticia. Antes de disponer de
-   producto, valida su liberación y las condiciones con Calidad/Almacén.
-8. Las pruebas locales con SQLite fueron exitosas (6 pruebas nuevas y
-   10 pruebas del flujo original). Queda probar la app desplegada con
-   Streamlit y Supabase usando datos ficticios; no se ha modificado tu
-   repositorio ni tu base de datos desde aquí.
+GESTIÓN Y TRAZABILIDAD DE INVENTARIOS DE MARKETING
+Actualización integral: catálogo único, numeración consecutiva, altas nuevas.
+
+INSTALAR
+- Haz copia de seguridad del repositorio y base de datos.
+- Sustituye app.py, stock.py, inventario_marketing.py y carga_marketing.py.
+  Si aún no existían los tres módulos últimos, agrégalos.
+- Conserva db.py, auth.py, catalogo.py, reportes.py, requirements.txt, el
+  certificado y Secrets anteriores. No se requiere otra base de datos.
+- Confirma el commit en el repositorio privado y prueba el despliegue con
+  datos ficticios. Esta actualización crea una tabla adicional para asignar
+  números a artículos existentes y nuevos: no elimina registros previos.
+
+CONFIGURAR CATÁLOGO
+1. Con el perfil Administrador, Almacenes de Marketing > Catálogo único >
+   Cargar lista de productos. Selecciona el Excel cronológico. Confirma la
+   lista tras revisar nombres y presentaciones. Solo se extrae la columna
+   Producto: no se importan saldos, lotes, almacenes ni caducidades pasados.
+2. En Almacenes de Marketing > Cargar Excel privado, carga el archivo de
+   materiales promocionales (Inventario General). Revisa el diagnóstico,
+   confirma los saldos iniciales y valida los artículos sin caducidad.
+   La carga previa no se duplica; los registros ya existentes se conservan.
+3. Consulta Catálogo único. Todos los artículos llevan un número consecutivo
+   y un código interno MKT-000001, MKT-000002, etc. Estos códigos son propios
+   del módulo y NO son claves creadas en SAP. El SAP oficial es un campo
+   separado que se captura cuando se conoce y verifica.
+4. Catálogo único > Agregar artículo: escribe el nombre, selecciona Producto
+   o Promocional y captura opcionalmente el SAP oficial. Se asigna el siguiente
+   código interno automáticamente. Los productos siempre exigen lote y
+   caducidad, y los promocionales cuando proceda.
+5. Catálogo único > Asignar SAP existente: vincula la clave SAP verificada
+   a un artículo sin SAP sin cambiar su consecutivo, existencias ni salidas.
+6. En Registrar entrada y Registrar salida, selecciona varios artículos desde
+   una lista común; captura cada cantidad y lote/caducidad cuando corresponda.
+
+ALCANCE
+- El catálogo Marketing utiliza la lista de productos cargada, los materiales
+  promocionales y las altas nuevas. No agrega automáticamente todo el catálogo
+  SAP de almacenes de origen. Los artículos y saldos de versiones previas se
+  conservan para trazabilidad.
+- Se unifican solamente duplicados exactos ignorando mayúsculas y espacios;
+  las variantes de presentación permanecen distintas hasta su validación.
+- Se conserva el código original de los materiales importados. El consecutivo
+  es compartido por productos y promocionales y depende del orden de alta.
+- SAP es un dato de referencia, no una sincronización con el sistema SAP.
+- Los productos vencidos o que vencen hoy están bloqueados para salida.
+  Confirma liberación y condiciones con Calidad/Almacén.
+- Los archivos con inventarios reales se cargan desde la app autenticada,
+  no desde GitHub. Este paquete no incluye ningún inventario ni credenciales.
+
+PRUEBAS
+25 pruebas locales del backend SQLite exitosas, con pruebas de numeración
+simultánea, duplicados, asignación de SAP, mantenimiento de historial y flujo
+de solicitudes original. También se verificaron ambos formatos Excel en una
+base temporal eliminada al finalizar. Pendiente validación en tu Streamlit
+desplegado y Supabase.
