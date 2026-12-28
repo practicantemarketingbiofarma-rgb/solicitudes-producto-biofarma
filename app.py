@@ -168,7 +168,7 @@ st.sidebar.caption(user["role"])
 sections=["Resumen"]
 if user["role"] in ("Marketing","Administrador"): sections.append("Nueva solicitud")
 if user["role"] in ("Almacén","Administrador"): sections.append("Surtir pedidos")
-sections.extend(["Historial y reportes","Catálogo SAP"])
+sections.extend(["Historial y reportes","Catálogo SAP","Almacenes de Marketing","Próximos a caducar"])
 if user["role"]=="Administrador":sections.append("Cargar catálogo")
 section=st.sidebar.radio("Sección",sections)
 if st.sidebar.button("Cerrar sesión",use_container_width=True):
@@ -348,6 +348,21 @@ elif section=="Historial y reportes":
         chosen=st.selectbox("Ver detalle de un folio",rows,format_func=req_label,index=None)
         if chosen:detail_view(chosen)
     st.caption("El filtro de fechas corresponde al registro de la solicitud. El Excel incluye todas las salidas de los folios seleccionados.")
+elif section in ("Almacenes de Marketing","Próximos a caducar"):
+    try:
+        from stock import Stock
+        from inventario_marketing import marketing_view, expiry_view
+        stock=Stock(db,config.get("marketing_warehouses",[]))
+        stock.init()
+        if section=="Almacenes de Marketing":
+            marketing_view(stock,user,CATALOG)
+        else:
+            expiry_view(stock,user,CATALOG)
+    except BusinessError as e:
+        st.error(str(e))
+    except Exception as e:
+        st.error("No se pudo abrir este módulo. Contacta al administrador.")
+        st.caption("Referencia de diagnóstico: "+safe_reference("INVENTARIO",e))
 elif section=="Cargar catálogo":
     st.title("Cargar catálogo privado")
     st.caption("El catálogo se guarda en la base de datos. No se publica en GitHub.")
@@ -379,7 +394,7 @@ elif section=="Cargar catálogo":
         {"created_at":"Fecha","actor_name":"Responsable","row_count":"Partidas"})
 else:
     st.title("Catálogo de productos SAP")
-    st.caption("Catálogo privado de productos. No contiene existencias ni lotes históricos.")
+    st.caption("Catálogo privado de productos. Consulta los lotes registrados en Próximos a caducar y Almacenes de Marketing.")
     if name_conflicts:
         st.info("Códigos con nombres distintos según almacén: "+", ".join(sorted(name_conflicts))+". Valida la presentación con Almacén.")
     wh=st.selectbox("Almacén",[None]+warehouse_options,format_func=lambda w:"Todos" if w is None else warehouse_label(*w))

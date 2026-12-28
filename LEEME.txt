@@ -1,0 +1,30 @@
+ACTUALIZACIÓN — SOLICITUDES DE PRODUCTO
+1. Haz una copia de seguridad del repositorio y de la base de datos de pruebas.
+2. En el repositorio de solicitudes, sustituye app.py y agrega stock.py e
+   inventario_marketing.py en el mismo directorio. Confirma el commit.
+   No sustituyas db.py, auth.py, catalogo.py, reportes.py, requirements.txt
+   ni el certificado. No cambies las contraseñas.
+3. En Secrets de la app de solicitudes, añade una clave de nivel raíz:
+   marketing_warehouses = ["Almacén de prueba A", "Almacén de prueba B"]
+   Sustituye las etiquetas ficticias por tus ubicaciones autorizadas.
+   Colócala antes de cualquier bloque [[users]] o tabla TOML.
+   Guarda los cambios en Streamlit; no agregues Secrets a GitHub.
+4. Abre los dos nuevos módulos con el usuario de pruebas. Se crean tablas
+   adicionales en el esquema privado cuando se accede al módulo. No se
+   eliminan ni modifican las tablas de solicitudes o el catálogo.
+5. Prueba una entrada y salida de un promocional con código interno; prueba
+   un producto SAP con lote y caducidad. Para almacenes de origen, usa el
+   rol Almacén o Administrador en Próximos a caducar y registra un conteo.
+6. Las existencias de almacenes de origen son conteos manuales, no saldos
+   de SAP en tiempo real. Actualízalas cuando cambien. Las entradas de
+   Marketing se registran solo al confirmar recepción física; las salidas
+   de solicitudes no se convierten automáticamente en entradas ni modifican
+   los conteos informados. No hay reservas automáticas.
+7. Semáforo: rojo vencidos/vence hoy (no apto para salida a Marketing);
+   naranja 1–30 días; amarillo 31–90; verde más de 90. Los materiales sin
+   caducidad se registran sin una fecha ficticia. Antes de disponer de
+   producto, valida su liberación y las condiciones con Calidad/Almacén.
+8. Las pruebas locales con SQLite fueron exitosas (6 pruebas nuevas y
+   10 pruebas del flujo original). Queda probar la app desplegada con
+   Streamlit y Supabase usando datos ficticios; no se ha modificado tu
+   repositorio ni tu base de datos desde aquí.
