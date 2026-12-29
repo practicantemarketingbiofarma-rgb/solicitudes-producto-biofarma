@@ -253,7 +253,7 @@ class UnifiedRequests:
         cond=[];args=[]
         if user["role"]=="Marketing":cond.append("r.requester=?");args.append(user["email"])
         if rid:cond.append("r.id=?");args.append(rid)
-        return [self._decorate(x) for x in self.db.read("""SELECT r.folio,r.reason,r.detail,r.requester_name,COALESCE(o.centro,l.centro) AS centro,COALESCE(o.almacen,l.almacen) AS almacen,l.sap,l.producto,
+        return [self._decorate(x) for x in self.db.read("""SELECT d.id AS delivery_id,r.folio,r.reason,r.detail,r.requester_name,r.destination,COALESCE(o.centro,l.centro) AS centro,COALESCE(o.almacen,l.almacen) AS almacen,l.sap,l.producto,
                      m.registry_number,m.sap_at_request,g.sap AS current_sap,p.number AS promo_number,d.qty,d.lot,d.expiry,d.created_at,d.actor_name,d.note
                      FROM deliveries d JOIN lines l ON l.id=d.line_id JOIN requests r ON r.id=l.request_id
                      LEFT JOIN mk_request_sources m ON m.line_id=l.id

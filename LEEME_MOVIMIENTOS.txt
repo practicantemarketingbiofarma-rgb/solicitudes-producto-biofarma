@@ -1,0 +1,42 @@
+ACTUALIZACIÓN: TRAZABILIDAD DE MOVIMIENTOS DE ALMACÉN
+Sobre la aplicación con Gestión interna de Marketing (v9).
+
+INSTALACIÓN
+1. Descomprime el ZIP.
+2. Abre el mismo repositorio privado solicitudes-producto-biofarma.
+3. Sube juntos estos tres archivos .py, sustituyendo los anteriores:
+   inventory_operations.py, inventarios_ui.py, solicitudes_unificadas.py.
+4. Commit changes y espera a Streamlit.
+5. Abre Inventarios > Inventarios y movimientos > Movimientos.
+   También se aplica a la vista de movimientos del Almacén de productos y
+   a la Bitácora del Almacén de Marketing.
+
+NOVEDADES
+- Número consecutivo permanente MOV-000001, MOV-000002, ...
+  Se genera automáticamente desde los registros existentes y se conserva.
+- No cambia los folios SOL, TRA, referencias, SAP ni saldos anteriores.
+  Se crea una sola tabla auxiliar mk_movement_numbers en el esquema privado.
+- La tabla muestra primero número, fecha, tipo, almacén de origen y destino.
+- Una transferencia con varios lotes aparece como un movimiento en el
+  resumen; al abrir el número puedes ver sus partidas, cantidades, lote,
+  caducidad, responsable y saldos antes/después.
+- El folio original del traspaso y la referencia se muestran por separado.
+- Filtros por fechas, tipo, origen, destino y búsqueda de número de movimiento.
+- Excel con todas las partidas de los movimientos filtrados y sus números.
+- Para recepciones/salidas sin ubicación externa registrada, se indica que
+  no fue registrada; no se inventa un almacén. Un arqueo no tiene destino.
+- Las entradas, salidas y conteos usan el número de su movimiento registrado;
+  todas las partidas de un traspaso comparten el mismo número.
+
+No es necesario cambiar app.py, Secrets, catálogos ni base de datos.
+Se conservan los módulos de facturación, solicitudes e inventarios.
+La numeración se crea al iniciar/consultar la aplicación sobre los datos
+existentes, y nuevos movimientos reciben el siguiente número disponible.
+No representa un folio oficial de SAP ni es una conexión a SAP.
+Las existencias de productos siguen basadas en conteos y transferencias,
+no en una consulta SAP en vivo.
+
+VERIFICACIÓN
+48 pruebas locales anteriores satisfactorias, además de la comprobación
+específica de numeración estable, traspasos agrupados, folios independientes
+y no duplicación de surtidos. Falta validar el despliegue Streamlit/Supabase.

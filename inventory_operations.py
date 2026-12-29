@@ -17,6 +17,11 @@ SCHEMA=(
  qty INTEGER NOT NULL CHECK(qty>0), origin_before INTEGER NOT NULL, origin_after INTEGER NOT NULL,
  destination_before INTEGER NOT NULL, destination_after INTEGER NOT NULL,
  PRIMARY KEY(transfer_id,position))""",
+"""CREATE TABLE IF NOT EXISTS mk_movement_numbers (
+ number BIGINT PRIMARY KEY CHECK(number>0),
+ source_kind TEXT NOT NULL CHECK(source_kind IN ('stock','transfer','delivery')),
+ source_id TEXT NOT NULL,
+ UNIQUE(source_kind,source_id))""",
 )
 def location_for(row):
     return row["area"],row["center"],row["warehouse"]
@@ -29,6 +34,31 @@ class InventoryOperations:
         with self.db.tx(True) as c:
             if self.db.pg:self.db.run(c,"SELECT pg_advisory_xact_lock(719042827)")
             for sql in SCHEMA:self.db.run(c,sql)
+            self._sync_movement_numbers(c)
+    def _sync_movement_numbers(self,c):
+        """Allocate stable numbers for each actual operation, not each transfer line."""
+        # Calls are serialized by the same advisory lock as the inventory schema.
+        # Existing movement IDs, folios and balances remain untouched.
+        self.db.run(c,"""WITH sources AS (
+            SELECT 'stock' AS kind,id AS source_id,created_at AS stamp FROM mk_movements
+            UNION ALL SELECT 'transfer',id,created_at FROM mk_transfers
+            UNION ALL SELECT 'delivery',d.id,d.created_at FROM deliveries d
+                LEFT JOIN mk_request_sources m ON m.line_id=d.line_id WHERE m.line_id IS NULL
+        ), missing AS (
+            SELECT s.kind,s.source_id,s.stamp FROM sources s
+            LEFT JOIN mk_movement_numbers n ON n.source_kind=s.kind AND n.source_id=s.source_id
+            WHERE n.number IS NULL
+        ), base AS (SELECT COALESCE(MAX(number),0) AS n FROM mk_movement_numbers)
+        INSERT INTO mk_movement_numbers(number,source_kind,source_id)
+        SELECT base.n+ROW_NUMBER() OVER(ORDER BY missing.stamp,missing.kind,missing.source_id),
+            missing.kind,missing.source_id FROM missing CROSS JOIN base""")
+    def movement_numbers(self,user):
+        role(user,*ROLES)
+        with self.db.tx(True) as c:
+            if self.db.pg:self.db.run(c,"SELECT pg_advisory_xact_lock(719042827)")
+            self._sync_movement_numbers(c)
+            return {(r["source_kind"],r["source_id"]):f"MOV-{r['number']:06d}" for r in self.db.run(c,
+                "SELECT number,source_kind,source_id FROM mk_movement_numbers").fetchall()}
     def locations(self,user,catalog):
         role(user,*ROLES)
         return sorted({("Marketing","",w) for w in self.stock.warehouses}|
@@ -125,7 +155,8 @@ class InventoryOperations:
                 self.db.run(c,"INSERT INTO mk_transfer_lines VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (operation,pos,row["id"],target["id"],sap,promo,row["name"],row["lot"],row["expiry"],qty,before,after,dest_before,dest_after))
             return {"folio":folio,"partidas":len(validated),"piezas":sum(validated.values())}
-        return self.stock._batch(user,operation,"Transferencia",[origin,destination,sorted(validated.items()),reference,note],apply)
+        result=self.stock._batch(user,operation,"Transferencia",[origin,destination,sorted(validated.items()),reference,note],apply)
+        return {**result,"movement_number":self.movement_numbers(user)[("transfer",operation)]}
     def recount(self,user,lot_id,qty,reference,note,operation):
         role(user,*ROLES)
         if type(qty) is not int or not 0<=qty<=1000000:raise BusinessError("Captura un saldo físico entero entre 0 y 1,000,000.")

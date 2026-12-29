@@ -14,12 +14,13 @@ def location_label(loc):
     area,center,wh=loc
     return f"Marketing · {wh}" if area=="Marketing" else f"Productos · {warehouse_name(PRODUCTS,center,wh)}"
 
-def _movement_line(stamp,action,reference,origin,dest,sap,promo,name,lot,expiry,quantity,before,after,to_before,to_after,user,note):
-    return {"_timestamp":stamp,"Fecha":local_time(stamp),"Movimiento":action,"Folio / referencia":reference,
-        "Origen / ubicación":location_label(origin) if origin else "",
-        "Destino":location_label(dest) if dest else "",
-        "SAP":sap,"Código promocional":promo,"Artículo":name,"Lote":lot or "Sin lote","Caducidad":expiry,
-        "Piezas / variación":quantity,"Saldo anterior (origen)":before,"Saldo posterior (origen)":after,
+def _movement_line(source,stamp,action,reference,origin,dest,sap,promo,name,lot,expiry,quantity,before,after,to_before,to_after,user,note,folio="",destination_text=""):
+    return {"_source":source,"_timestamp":stamp,"N.º movimiento":"","Fecha":local_time(stamp),"Movimiento":action,
+        "Almacén de origen":location_label(origin) if origin else "No registrado / externo",
+        "Almacén de destino":location_label(dest) if dest else destination_text or ("No aplica (arqueo)" if action=="Arqueo / conteo" else "No registrado / externo"),
+        "Piezas / variación":quantity,"Artículo":name,"SAP":sap,"Código promocional":promo,"Lote":lot or "Sin lote","Caducidad":expiry,
+        "Folio relacionado":folio,"Referencia":reference,
+        "Saldo anterior (origen)":before,"Saldo posterior (origen)":after,
         "Saldo anterior (destino)":to_before,"Saldo posterior (destino)":to_after,"Responsable":user,"Observaciones":note}
 
 def movement_data(ops,workflow,user,area_filter=None):
@@ -30,7 +31,7 @@ def movement_data(ops,workflow,user,area_filter=None):
         for r in stock.history(user,area):
             loc=(area,r["center"],r["warehouse"]);codes=display_codes(r)
             entry=r["action"]=="Entrada"
-            data.append(_movement_line(r["created_at"],"Arqueo / conteo" if r["action"]=="Conteo" else r["action"],
+            data.append(_movement_line(("stock",r["id"]),r["created_at"],"Arqueo / conteo" if r["action"]=="Conteo" else r["action"],
                 r["reference"],None if entry else loc,loc if entry else None,codes["SAP"],codes["Código promocional"],
                 r["name"],r["lot"],r["expiry"],r["delta"],
                 None if entry else r["balance"]-r["delta"],None if entry else r["balance"],
@@ -40,20 +41,39 @@ def movement_data(ops,workflow,user,area_filter=None):
         origin=(r["origin_area"],r["origin_center"],r["origin_warehouse"])
         dest=(r["destination_area"],r["destination_center"],r["destination_warehouse"])
         if area_filter and area_filter not in (origin[0],dest[0]):continue
-        data.append(_movement_line(r["created_at"],"Transferencia",r["folio"],origin,dest,
+        data.append(_movement_line(("transfer",r["id"]),r["created_at"],"Transferencia",r["reference"],origin,dest,
             r["sap"],r["promo_code"],r["name"],r["lot"],r["expiry"],r["qty"],r["origin_before"],r["origin_after"],
-            r["destination_before"],r["destination_after"],r["actor_name"]," · ".join(x for x in (r["reference"],r["note"]) if x)))
+            r["destination_before"],r["destination_after"],r["actor_name"],r["note"],folio=r["folio"]))
     if area_filter!="Marketing" and workflow:
         for d in workflow.deliveries(user):
             if d["area"]!=PRODUCTS:continue
-            data.append(_movement_line(d["created_at"],"Salida por solicitud",d["folio"],
+            data.append(_movement_line(("delivery",d["delivery_id"]),d["created_at"],"Salida por solicitud","",
                 ("Almacén",d["center_label"],d["almacen"]),None,d["actual_sap"],"",d["producto"],d["lot"],d["expiry"],-d["qty"],
-                None,None,None,None,d["actor_name"],"Salida registrada en folios; no modifica automáticamente el conteo. "+(d["note"] or "")))
-    return sorted(data,key=lambda r:r["_timestamp"],reverse=True)
+                None,None,None,None,d["actor_name"],"Salida registrada en folios; no modifica automáticamente el conteo. "+(d["note"] or ""),
+                folio=d["folio"],destination_text=("Entrega a: "+d["destination"]) if d.get("destination") else "No registrado / externo"))
+    numbers=ops.movement_numbers(user)
+    for r in data:r["N.º movimiento"]=numbers[r["_source"]]
+    return sorted(data,key=lambda r:(r["_timestamp"],r["N.º movimiento"]),reverse=True)
+
+def group_movements(rows):
+    """A transfer has one number and one row in the summary, with its complete lot detail."""
+    groups={}
+    for r in rows:groups.setdefault(r["N.º movimiento"],[]).append(r)
+    return groups
+
+def movement_summary(groups):
+    summaries=[]
+    for number,rows in groups.items():
+        first=rows[0]
+        summaries.append({k:first[k] for k in ("N.º movimiento","Fecha","Movimiento","Almacén de origen","Almacén de destino")}|{
+            "Piezas / variación":sum(r["Piezas / variación"] for r in rows),
+            "Artículo":first["Artículo"] if len(rows)==1 else f"{len(rows)} partidas / lotes",
+            "Partidas":len(rows),"Folio relacionado":first["Folio relacionado"],"Referencia":first["Referencia"],"Responsable":first["Responsable"]})
+    return summaries
 
 def movement_view(ops,workflow,user,area_filter=None,only_counts=False):
-    st.caption("Una transferencia tiene un solo folio; si contiene varios lotes, cada partida aparece bajo ese folio. No se crea una entrada o salida independiente.")
-    key="inv_mov_"+(area_filter or "all")+("_counts" if only_counts else "")
+    st.caption("Cada movimiento tiene un número permanente. Un traspaso aparece una sola vez, con su almacén de origen y destino.")
+    key="inv_mov_v10_"+(area_filter or "all")+("_counts" if only_counts else "")
     data=movement_data(ops,workflow,user,area_filter)
     if only_counts:data=[r for r in data if r["Movimiento"]=="Arqueo / conteo"]
     a,b,c=st.columns([1,1,2])
@@ -61,15 +81,43 @@ def movement_view(ops,workflow,user,area_filter=None,only_counts=False):
     end=b.date_input("Hasta",today(),format="DD/MM/YYYY",key=key+"_end")
     types=sorted({r["Movimiento"] for r in data})
     selected=c.multiselect("Tipo de movimiento",types,default=types,key=key+"_types")
-    search=st.text_input("Buscar folio, SAP, artículo, lote u ubicación",key=key+"_search").strip().casefold()
+    d,e=st.columns(2)
+    origins=sorted({r["Almacén de origen"] for r in data})
+    destinations=sorted({r["Almacén de destino"] for r in data})
+    origin=d.selectbox("Filtrar origen",["Todos"]+origins,key=key+"_origin")
+    dest=e.selectbox("Filtrar destino",["Todos"]+destinations,key=key+"_dest")
+    search=st.text_input("Buscar número de movimiento, folio, SAP, artículo, lote o referencia",key=key+"_search").strip().casefold()
     if start>end:st.warning("La fecha inicial no puede ser posterior a la final.");return
-    rows=[{k:v for k,v in r.items() if k!="_timestamp"} for r in data
-          if r["Movimiento"] in selected and start<=datetime.fromisoformat(r["_timestamp"]).astimezone(TZ).date()<=end
-          and (not search or search in " ".join(str(v) for v in r.values()).casefold())]
-    a,b=st.columns(2)
-    a.metric("Partidas de movimientos",len(rows))
-    b.metric("Folios de transferencia",len({r["Folio / referencia"] for r in rows if r["Movimiento"]=="Transferencia"}))
-    display(rows);download(rows,"movimientos_inventario",key+"_download")
+    eligible=[r for r in data if r["Movimiento"] in selected and start<=datetime.fromisoformat(r["_timestamp"]).astimezone(TZ).date()<=end
+              and (origin=="Todos" or r["Almacén de origen"]==origin)
+              and (dest=="Todos" or r["Almacén de destino"]==dest)]
+    groups=group_movements(eligible)
+    if search:
+        groups={num:rs for num,rs in groups.items() if any(search in " ".join(str(v) for k,v in r.items() if not k.startswith("_")).casefold() for r in rs)}
+    rows=[{k:v for k,v in r.items() if not k.startswith("_")} for rs in groups.values() for r in rs]
+    summary=movement_summary(groups)
+    a,b,c=st.columns(3)
+    a.metric("Movimientos",len(groups))
+    b.metric("Traspasos",sum(r["Movimiento"]=="Transferencia" for r in summary))
+    c.metric("Partidas / lotes",len(rows))
+    display(summary)
+    download(rows,"movimientos_inventario_detalle",key+"_download")
+    if not groups:return
+    selected_num=st.selectbox("Ver detalle de un movimiento",list(groups),index=None,
+        format_func=lambda num:f"{num} · {groups[num][0]['Movimiento']} · {groups[num][0]['Almacén de origen']} → {groups[num][0]['Almacén de destino']}",key=key+"_detail")
+    if selected_num:
+        lot_details=groups[selected_num];first=lot_details[0]
+        with st.container(border=True):
+            st.subheader(selected_num+" · "+first["Movimiento"])
+            x,y,z=st.columns([4,1,4])
+            x.caption("Origen");x.write("**"+first["Almacén de origen"]+"**")
+            if first["Movimiento"]=="Transferencia":y.markdown("### →")
+            z.caption("Destino");z.write("**"+first["Almacén de destino"]+"**")
+            st.caption(f"Fecha: {first['Fecha']} · Responsable: {first['Responsable']}")
+            st.write("**Folio relacionado:** "+(first["Folio relacionado"] or "No aplica"))
+            st.write("**Referencia:** "+(first["Referencia"] or "Sin referencia"))
+            fields=["Artículo","SAP","Código promocional","Lote","Caducidad","Piezas / variación","Saldo anterior (origen)","Saldo posterior (origen)","Saldo anterior (destino)","Saldo posterior (destino)","Observaciones"]
+            display([{k:r[k] for k in fields} for r in lot_details])
 
 def transfer_view(ops,user,catalog):
     stock=ops.stock
@@ -110,7 +158,7 @@ def transfer_view(ops,user,catalog):
     if submitted:
         if not confirm:st.warning("Confirma el traslado físico y la recepción.")
         else:batch_operation(prefix,lambda op:ops.transfer(user,origin,dest,items,ref,note,op),
-            lambda r:f"Transferencia {r['folio']} registrada: {r['partidas']} partidas y {r['piezas']:,} piezas.")
+            lambda r:f"{r['movement_number']} · Transferencia {r['folio']} registrada: {r['partidas']} partidas y {r['piezas']:,} piezas.")
 
 def recount_view(ops,user,catalog,workflow):
     st.subheader("Arqueo / conteo físico")
